@@ -1,0 +1,34 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: screenwell-db
+    environment:
+      POSTGRES_USER: screenwell
+      POSTGRES_PASSWORD: screenwell
+      POSTGRES_DB: screenwell
+    ports:
+      - "55432:5432"
+    volumes:
+      - screenwell-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U screenwell -d screenwell"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: ./server
+    container_name: screenwell-api
+    environment:
+      DATABASE_URL: postgres://screenwell:screenwell@db:5432/screenwell
+      PORT: "8787"
+      APP_ORIGIN: http://localhost:5173
+      AUTH_SECRET: ${AUTH_SECRET:-local-development-secret-change-me}
+    ports:
+      - "8787:8787"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  screenwell-db:

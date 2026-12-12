@@ -1,0 +1,9 @@
+{
+  "name": "screenwell-api",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "pg": "^8.13.1"
+  }
+}

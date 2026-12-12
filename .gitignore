@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+server/node_modules/
+
+# Build output
+dist/
+build/
+.vite/
+coverage/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# Test & scratch artifacts
+artifacts/
+scripts/tmp-*.mjs
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+# OS & logs
+.DS_Store
+*.log
+npm-debug.log*
