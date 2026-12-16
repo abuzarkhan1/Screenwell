@@ -4,6 +4,7 @@ import type { NormalizedCrop } from './crop-geometry'
 import { DEVICE_REGISTRY } from './device-registry'
 import type { DeviceDefinition, DeviceFrameStyle, DeviceId, DeviceShadow } from './device-registry'
 import type { BrowserChrome, DeviceFinish } from '../../schemas/project'
+import type { WatchBandStyle } from '../../schemas/project'
 
 export interface DeviceFrameProps {
   deviceId: DeviceId
@@ -12,6 +13,7 @@ export interface DeviceFrameProps {
   crop?: NormalizedCrop
   shadow?: DeviceShadow
   finish?: DeviceFinish
+  watchBand?: WatchBandStyle
   /** Device only, no screen: the bezel, buttons and shell with a neutral display (G118). */
   displayOnly?: boolean
   /** Browser chrome variant, theme, address and UI scale (G115). */
@@ -56,6 +58,19 @@ function withFinish(palette: FramePalette, finish?: DeviceFinish): FramePalette 
 }
 
 function getPalette(style: DeviceFrameStyle): FramePalette {
+  /* G059 — a real metal material: brushed shell, cool screen, its own stroke. Not "dark + silver". */
+  if (style === 'metal') {
+    return {
+      shell: '#c9ccd0',
+      frameStroke: '#8f949a',
+      screen: '#1b1e21',
+      chrome: '#d5d8dc',
+      inset: '#e3e5e8',
+      detail: '#6f757b',
+      subtle: '#a7acb2',
+    }
+  }
+
   if (style === 'outline') {
     return {
       shell: 'rgba(0,0,0,0)',
@@ -128,6 +143,18 @@ function getPalette(style: DeviceFrameStyle): FramePalette {
     }
   }
 
+  if (style === 'bezel') {
+    return {
+      shell: '#17191b',
+      frameStroke: '#050607',
+      screen: '#f8faf9',
+      chrome: '#24272a',
+      inset: '#0d0e10',
+      detail: '#747a80',
+      subtle: '#33373b',
+    }
+  }
+
   return {
     shell: '#edf1ef',
     frameStroke: '#b8c2c0',
@@ -140,7 +167,12 @@ function getPalette(style: DeviceFrameStyle): FramePalette {
 }
 
 function getFrameStrokeWidth(style: DeviceFrameStyle): number {
-  return style === 'outline' || style === 'border' ? 3 : 1.5
+  /* G060 — bezel and border are different treatments: a bezel is a thick chassis edge, a border a thin rule. */
+  if (style === 'outline') return 3
+  if (style === 'bezel') return 4
+  if (style === 'border') return 1.5
+  if (style === 'metal') return 2
+  return 1.5
 }
 
 function ScreenContent({
@@ -149,7 +181,6 @@ function ScreenContent({
   crop,
   palette,
   style,
-  displayOnly = false,
   fit = false,
 }: {
   device: DeviceDefinition
@@ -157,11 +188,10 @@ function ScreenContent({
   crop: NormalizedCrop
   palette: FramePalette
   style: DeviceFrameStyle
-  displayOnly?: boolean
   fit?: boolean
 }) {
   const screen = device.screen
-  const drawableImage = !displayOnly && image && image.complete && image.naturalWidth > 0 && image.naturalHeight > 0 ? image : null
+  const drawableImage = image && image.complete && image.naturalWidth > 0 && image.naturalHeight > 0 ? image : null
   const sourceCrop = drawableImage
     ? getCoverCropRect(drawableImage.naturalWidth, drawableImage.naturalHeight, screen.width, screen.height, crop)
     : null
@@ -250,7 +280,6 @@ function PhoneFrame({
   palette,
   style,
   shadow,
-  displayOnly,
   projected,
 }: {
   device: DeviceDefinition
@@ -259,7 +288,6 @@ function PhoneFrame({
   palette: FramePalette
   style: DeviceFrameStyle
   shadow: DeviceShadow
-  displayOnly?: boolean
   projected?: boolean
 }) {
   const strokeWidth = getFrameStrokeWidth(style)
@@ -281,7 +309,7 @@ function PhoneFrame({
         strokeWidth={strokeWidth}
         {...FrameShadow({ shadow })}
       />
-      <ScreenContent device={device} image={image} crop={crop} palette={palette} style={style} displayOnly={displayOnly} fit={projected} />
+      <ScreenContent device={device} image={image} crop={crop} palette={palette} style={style} fit={projected} />
       {device.design === 'classic' ? (
         <>
           <Rect x={device.width * 0.42} y={screen.y * 0.34} width={device.width * 0.16} height={5} cornerRadius={3} fill={transparent} stroke={palette.detail} strokeWidth={style === 'outline' ? 1 : 0} />
@@ -419,7 +447,6 @@ function BrowserFrame({
   palette,
   style,
   shadow,
-  displayOnly,
   chrome,
   projected,
 }: {
@@ -429,7 +456,6 @@ function BrowserFrame({
   palette: FramePalette
   style: DeviceFrameStyle
   shadow: DeviceShadow
-  displayOnly?: boolean
   chrome?: BrowserChrome
   projected?: boolean
 }) {
@@ -444,7 +470,7 @@ function BrowserFrame({
   return (
     <>
       <Rect x={body.x} y={body.y} width={body.width} height={body.height} cornerRadius={radius} fill={themeChrome?.shell ?? palette.shell} stroke={palette.frameStroke} strokeWidth={strokeWidth} {...FrameShadow({ shadow })} />
-      <ScreenContent device={device} image={image} crop={crop} palette={palette} style={style} displayOnly={displayOnly} fit={projected} />
+      <ScreenContent device={device} image={image} crop={crop} palette={palette} style={style} fit={projected} />
       {chrome ? (
         <BrowserChromeBar device={device} chrome={chrome} headerHeight={headerHeight} radius={radius} palette={palette} outline={outline} outlineWidth={outlineWidth} />
       ) : (
@@ -509,7 +535,6 @@ function LaptopFrame({
   palette,
   style,
   shadow,
-  displayOnly,
   projected,
 }: {
   device: DeviceDefinition
@@ -518,7 +543,6 @@ function LaptopFrame({
   palette: FramePalette
   style: DeviceFrameStyle
   shadow: DeviceShadow
-  displayOnly?: boolean
   projected?: boolean
 }) {
   const strokeWidth = getFrameStrokeWidth(style)
@@ -532,7 +556,7 @@ function LaptopFrame({
   return (
     <>
       <Rect x={body.x} y={body.y} width={body.width} height={body.height} cornerRadius={body.radius} fill={palette.shell} stroke={palette.frameStroke} strokeWidth={strokeWidth} {...FrameShadow({ shadow })} />
-      <ScreenContent device={device} image={image} crop={crop} palette={palette} style={style} displayOnly={displayOnly} fit={projected} />
+      <ScreenContent device={device} image={image} crop={crop} palette={palette} style={style} fit={projected} />
       <Rect x={body.x} y={body.y} width={body.width} height={body.height} cornerRadius={body.radius} fill="rgba(0,0,0,0)" stroke={palette.frameStroke} strokeWidth={strokeWidth} />
       <Line points={points} closed fill={palette.shell} stroke={palette.frameStroke} strokeWidth={strokeWidth} lineJoin="round" />
       <Line points={[1, baseTop, device.width - 1, baseTop]} stroke={palette.detail} strokeWidth={Math.max(1.5, baseHeight * 0.02)} />
@@ -549,7 +573,6 @@ function TabletFrame({
   palette,
   style,
   shadow,
-  displayOnly,
   projected,
 }: {
   device: DeviceDefinition
@@ -558,7 +581,6 @@ function TabletFrame({
   palette: FramePalette
   style: DeviceFrameStyle
   shadow: DeviceShadow
-  displayOnly?: boolean
   projected?: boolean
 }) {
   const strokeWidth = getFrameStrokeWidth(style)
@@ -569,7 +591,7 @@ function TabletFrame({
   return (
     <>
       <Rect x={body.x} y={body.y} width={body.width} height={body.height} cornerRadius={radius} fill={palette.shell} stroke={palette.frameStroke} strokeWidth={strokeWidth} {...FrameShadow({ shadow })} />
-      <ScreenContent device={device} image={image} crop={crop} palette={palette} style={style} displayOnly={displayOnly} fit={projected} />
+      <ScreenContent device={device} image={image} crop={crop} palette={palette} style={style} fit={projected} />
       <Circle x={device.width / 2} y={Math.max(body.y + 12, screen.y * 0.5)} radius={device.design === 'thin' ? 2.5 : 3.5} fill={style === 'outline' ? 'rgba(0,0,0,0)' : palette.detail} stroke={palette.detail} strokeWidth={style === 'outline' ? 1.5 : 0} />
       {device.design === 'classic' ? (
         <>
@@ -591,7 +613,6 @@ function DesktopFrame({
   palette,
   style,
   shadow,
-  displayOnly,
   projected,
 }: {
   device: DeviceDefinition
@@ -600,7 +621,6 @@ function DesktopFrame({
   palette: FramePalette
   style: DeviceFrameStyle
   shadow: DeviceShadow
-  displayOnly?: boolean
   projected?: boolean
 }) {
   const strokeWidth = getFrameStrokeWidth(style)
@@ -615,7 +635,7 @@ function DesktopFrame({
   return (
     <>
       <Rect x={body.x} y={body.y} width={body.width} height={body.height} cornerRadius={body.radius} fill={palette.shell} stroke={palette.frameStroke} strokeWidth={strokeWidth} {...FrameShadow({ shadow })} />
-      <ScreenContent device={device} image={image} crop={crop} palette={palette} style={style} displayOnly={displayOnly} fit={projected} />
+      <ScreenContent device={device} image={image} crop={crop} palette={palette} style={style} fit={projected} />
       <Circle x={device.width / 2} y={Math.max(10, screen.y * 0.5)} radius={device.design === 'studio' ? 3 : 4} fill={style === 'outline' ? 'rgba(0,0,0,0)' : palette.detail} stroke={palette.detail} strokeWidth={style === 'outline' ? 1.5 : 0} />
       {device.design === 'classic' && <><Rect x={device.width * 0.38} y={screen.y + screen.height + standHeight * 0.08} width={device.width * 0.24} height={5} cornerRadius={3} fill={palette.detail} /><Circle x={device.width * 0.68} y={screen.y + screen.height + standHeight * 0.1} radius={3} fill={palette.detail} /></>}
       <Rect x={body.x} y={body.y} width={body.width} height={body.height} cornerRadius={body.radius} fill="rgba(0,0,0,0)" stroke={palette.frameStroke} strokeWidth={strokeWidth} />
@@ -632,8 +652,8 @@ function WatchFrame({
   crop,
   palette,
   style,
+  watchBand,
   shadow,
-  displayOnly,
   projected,
 }: {
   device: DeviceDefinition
@@ -641,8 +661,8 @@ function WatchFrame({
   crop: NormalizedCrop
   palette: FramePalette
   style: DeviceFrameStyle
+  watchBand?: WatchBandStyle
   shadow: DeviceShadow
-  displayOnly?: boolean
   projected?: boolean
 }) {
   const { body } = device
@@ -653,14 +673,28 @@ function WatchFrame({
   const strapBottom = body.y + body.height * 0.88
   const caseRadius = Math.min(body.radius, body.width / 2, body.height / 2)
   const crownWidth = device.width * 0.055
+  const bandStyle = watchBand ?? 'sport'
+  const bandColor = bandStyle === 'leather'
+    ? '#704938'
+    : bandStyle === 'steel'
+      ? '#aeb4ba'
+      : bandStyle === 'woven'
+        ? '#8d969d'
+        : '#30343a'
 
   return (
     <>
-      <Rect x={strapX} y={0} width={strapWidth} height={strapTop + 3} cornerRadius={[strapWidth * 0.18, strapWidth * 0.18, 4, 4]} fill={palette.chrome} stroke={palette.frameStroke} strokeWidth={strokeWidth} />
-      <Rect x={strapX} y={strapBottom - 3} width={strapWidth} height={device.height - strapBottom + 3} cornerRadius={[4, 4, strapWidth * 0.18, strapWidth * 0.18]} fill={palette.chrome} stroke={palette.frameStroke} strokeWidth={strokeWidth} />
+      <Rect x={strapX} y={0} width={strapWidth} height={strapTop + 3} cornerRadius={[strapWidth * 0.18, strapWidth * 0.18, 4, 4]} fill={bandColor} stroke={palette.frameStroke} strokeWidth={strokeWidth} />
+      <Rect x={strapX} y={strapBottom - 3} width={strapWidth} height={device.height - strapBottom + 3} cornerRadius={[4, 4, strapWidth * 0.18, strapWidth * 0.18]} fill={bandColor} stroke={palette.frameStroke} strokeWidth={strokeWidth} />
       <Line points={[strapX + strapWidth * 0.2, strapTop * 0.48, strapX + strapWidth * 0.8, strapTop * 0.48]} stroke={palette.detail} strokeWidth={2} opacity={0.55} />
+      {bandStyle === 'woven' && Array.from({ length: 7 }).map((_, index) => (
+        <Line key={`band-weave-${index}`} points={[strapX + strapWidth * (0.2 + index * 0.1), 0, strapX + strapWidth * (0.2 + index * 0.1), device.height]} stroke="rgba(255,255,255,0.28)" strokeWidth={Math.max(1, strapWidth * 0.012)} listening={false} />
+      ))}
+      {bandStyle === 'steel' && Array.from({ length: 5 }).map((_, index) => (
+        <Line key={`band-link-${index}`} points={[strapX, (index + 1) * strapTop * 0.13, strapX + strapWidth, (index + 1) * strapTop * 0.13]} stroke="rgba(35,40,45,0.28)" strokeWidth={Math.max(1, strapWidth * 0.018)} listening={false} />
+      ))}
       <Rect x={body.x} y={body.y} width={body.width} height={body.height} cornerRadius={caseRadius} fill={palette.shell} stroke={palette.frameStroke} strokeWidth={strokeWidth} {...FrameShadow({ shadow })} />
-      <ScreenContent device={device} image={image} crop={crop} palette={palette} style={style} displayOnly={displayOnly} fit={projected} />
+      <ScreenContent device={device} image={image} crop={crop} palette={palette} style={style} fit={projected} />
       {device.design === 'rugged' && <Rect x={body.x + 8} y={body.y + 8} width={body.width - 16} height={body.height - 16} cornerRadius={caseRadius * 0.9} fill="rgba(0,0,0,0)" stroke={palette.detail} strokeWidth={2} />}
       <Rect x={device.width - crownWidth * 0.4} y={body.y + body.height * 0.36} width={crownWidth} height={body.height * 0.17} cornerRadius={crownWidth / 2} fill={palette.subtle} stroke={palette.frameStroke} strokeWidth={strokeWidth} />
       <Circle x={device.width - crownWidth * 0.1} y={body.y + body.height * 0.62} radius={crownWidth * 0.55} fill={palette.subtle} stroke={palette.frameStroke} strokeWidth={strokeWidth} />
@@ -669,11 +703,30 @@ function WatchFrame({
   )
 }
 
-export function DeviceFrame({ deviceId, image, style = 'light', crop = DEFAULT_CROP, shadow, finish, displayOnly, chrome, projected }: DeviceFrameProps) {
+export function DeviceFrame({ deviceId, image, style = 'light', crop = DEFAULT_CROP, shadow, finish, watchBand, displayOnly, chrome, projected }: DeviceFrameProps) {
   const device = DEVICE_REGISTRY[deviceId]
   const palette = withFinish(getPalette(style), finish)
   const resolvedShadow = shadow ?? device.defaultShadow
-  const shared = { device, image, crop, palette, style, shadow: resolvedShadow, displayOnly, fit: projected }
+  const shared = { device, image, crop, palette, style, shadow: resolvedShadow, fit: projected, watchBand }
+
+  if (displayOnly) {
+    const { screen } = device
+    const radius = Math.min(screen.radius, screen.width / 2, screen.height / 2)
+    return (
+      <Group>
+        <Rect
+          x={screen.x}
+          y={screen.y}
+          width={screen.width}
+          height={screen.height}
+          cornerRadius={radius}
+          fill={palette.screen}
+          {...FrameShadow({ shadow: resolvedShadow })}
+        />
+        <ScreenContent device={device} image={image} crop={crop} palette={palette} style={style} fit={projected} />
+      </Group>
+    )
+  }
 
   return (
     <Group>

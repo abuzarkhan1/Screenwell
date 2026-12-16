@@ -30,7 +30,7 @@ interface ExportDialogProps {
   canvasHeight: number
   canExportVideo: boolean
   timelineDuration: number
-  timelineFrameRate: 24 | 30 | 60
+  timelineFrameRate: 24 | 30 | 60 | 90
   canExportBatch: boolean
   busy: boolean
   error: string | null
@@ -84,15 +84,35 @@ export function ExportDialog({
   useEffect(() => {
     const dialog = dialogRef.current
     if (!dialog) return
-    if (open && !dialog.open) dialog.showModal()
+    if (open && !dialog.open) dialog.show()
     if (!open && dialog.open) dialog.close()
   }, [open])
 
   useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target
+      if (!busy && target instanceof Node && !dialogRef.current?.contains(target)) onClose()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      if (busy) onCancel()
+      else onClose()
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [open, busy, onClose, onCancel])
+
+  useEffect(() => {
     if (typeof document === 'undefined') return
     try {
-      const canvas = document.createElement('canvas')
-      setWebpSupported(canvas.toDataURL('image/webp').startsWith('data:image/webp'))
+      setWebpSupported(document.createElement('canvas').toDataURL('image/webp').startsWith('data:image/webp'))
     } catch {
       setWebpSupported(false)
     }
@@ -100,8 +120,8 @@ export function ExportDialog({
 
   useEffect(() => {
     if (!open) return
-    setSize('canvas')
-    setExportKind('image')
+    setSize(!canExportVideo && canvasWidth === 1200 && canvasHeight === 900 ? 'ratio-4-3' : 'canvas')
+    setExportKind(canExportVideo ? 'video' : 'image')
     setVideoFormat('webm')
     setVideoCodecAvailability({ mp4: 'checking', webm: 'checking' })
     setGifDuration(Math.min(timelineDuration, MAX_GIF_DURATION))
@@ -112,7 +132,7 @@ export function ExportDialog({
     setFormat('png')
     setQuality(0.92)
     setValidationError(null)
-  }, [canvasHeight, canvasWidth, open, timelineDuration])
+  }, [canvasHeight, canvasWidth, canExportVideo, open, timelineDuration])
 
   useEffect(() => {
     if (!open || !canExportVideo) return
@@ -195,8 +215,9 @@ export function ExportDialog({
 
   const applyScale = (next: 1 | 2 | 3) => {
     setSize('custom')
-    setWidth(String(Math.min(MAX_EXPORT_DIMENSION, Math.round(canvasWidth * next))))
-    setHeight(String(Math.min(MAX_EXPORT_DIMENSION, Math.round(canvasHeight * next))))
+    const maxDimension = exportKind === 'video' ? videoFormat === 'gif' ? MAX_GIF_DIMENSION : 4000 : MAX_EXPORT_DIMENSION
+    setWidth(String(Math.min(maxDimension, Math.round(canvasWidth * next))))
+    setHeight(String(Math.min(maxDimension, Math.round(canvasHeight * next))))
   }
 
   const exportImage = () => {
@@ -292,43 +313,6 @@ export function ExportDialog({
           </div>
         )}
 
-        {exportKind !== 'video' && (
-          <div className="export-group">
-            <span className="export-label">Quality</span>
-            <div className="export-quality-grid" role="group" aria-label="Export quality">
-              {([1, 2, 3] as const).map((candidate) => (
-                <button
-                  key={candidate}
-                  className={`export-quality${activeScale === candidate ? ' is-active' : ''}`}
-                  type="button"
-                  aria-label={`Quality ${candidate}x`}
-                  aria-pressed={activeScale === candidate}
-                  disabled={busy}
-                  onClick={() => applyScale(candidate)}
-                >
-                  <strong>{candidate}x</strong>
-                  <small>{resolutionLabel(Math.round(canvasWidth * candidate))}</small>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {exportKind !== 'video' && (
-          <label className="export-field">
-            <span className="export-label">Watermark</span>
-            <input
-              aria-label="Watermark text"
-              type="text"
-              maxLength={80}
-              placeholder="Your name"
-              value={watermarkText}
-              onChange={(event) => setWatermarkText(event.currentTarget.value)}
-              disabled={busy}
-            />
-          </label>
-        )}
-
         <div className="export-resolution">
           <span>Output Resolution</span>
           <b>{Number.isFinite(resolution.width) && Number.isFinite(resolution.height) ? `${resolution.width} × ${resolution.height}` : '—'}</b>
@@ -340,7 +324,7 @@ export function ExportDialog({
             <option value="canvas" disabled={exportKind === 'video' && videoFormat === 'gif' && (canvasWidth > MAX_GIF_DIMENSION || canvasHeight > MAX_GIF_DIMENSION || canvasWidth * canvasHeight > MAX_GIF_PIXELS)}>Artboard · {canvasWidth} × {canvasHeight}</option>
             {videoFormat === 'gif' && exportKind === 'video' && <option value="gif-optimized">GIF optimized · {fitGifDimensions(canvasWidth, canvasHeight).width} × {fitGifDimensions(canvasWidth, canvasHeight).height}</option>}
             {EXPORT_SIZE_PRESETS.filter((preset) => {
-              if (exportKind !== 'video') return true
+              if (exportKind !== 'video') return preset.width <= MAX_EXPORT_DIMENSION && preset.height <= MAX_EXPORT_DIMENSION && preset.width * preset.height <= MAX_EXPORT_PIXELS
               if (videoFormat === 'gif') return preset.width <= MAX_GIF_DIMENSION && preset.height <= MAX_GIF_DIMENSION && preset.width * preset.height <= MAX_GIF_PIXELS
               return preset.width <= 4000 && preset.height <= 4000 && preset.width * preset.height <= 16_000_000
             }).map((preset) => (
@@ -354,12 +338,12 @@ export function ExportDialog({
           <div className="export-dimensions-row">
             <label className="export-field">
               <span className="export-label">Width</span>
-              <input aria-label="Export width" type="number" min="1" max={exportKind === 'video' && videoFormat === 'gif' ? MAX_GIF_DIMENSION : MAX_EXPORT_DIMENSION} value={width} onChange={(event) => setWidth(event.currentTarget.value)} disabled={busy} />
+              <input aria-label="Export width" type="number" min="1" max={exportKind === 'video' ? videoFormat === 'gif' ? MAX_GIF_DIMENSION : 4000 : MAX_EXPORT_DIMENSION} value={width} onChange={(event) => setWidth(event.currentTarget.value)} disabled={busy} />
             </label>
             <span className="dimension-times" aria-hidden="true">×</span>
             <label className="export-field">
               <span className="export-label">Height</span>
-              <input aria-label="Export height" type="number" min="1" max={exportKind === 'video' && videoFormat === 'gif' ? MAX_GIF_DIMENSION : MAX_EXPORT_DIMENSION} value={height} onChange={(event) => setHeight(event.currentTarget.value)} disabled={busy} />
+              <input aria-label="Export height" type="number" min="1" max={exportKind === 'video' ? videoFormat === 'gif' ? MAX_GIF_DIMENSION : 4000 : MAX_EXPORT_DIMENSION} value={height} onChange={(event) => setHeight(event.currentTarget.value)} disabled={busy} />
             </label>
           </div>
         )}
@@ -370,7 +354,7 @@ export function ExportDialog({
             <select aria-label="Video format" value={videoFormat} onChange={(event) => setVideoFormat(event.currentTarget.value as 'mp4' | 'webm' | 'gif')} disabled={busy}>
               <option value="webm" disabled={videoCodecAvailability.webm !== 'available'}>WebM{videoCodecAvailability.webm === 'unsupported' ? ' · unavailable here' : ''}</option>
               <option value="mp4" disabled={videoCodecAvailability.mp4 !== 'available'}>MP4{videoCodecAvailability.mp4 === 'unsupported' ? ' · unavailable here' : ''}</option>
-              <option value="gif">GIF</option>
+              <option value="gif">GIF · max {MAX_GIF_DIMENSION}px, {MAX_GIF_DURATION}s</option>
             </select>
           </label>
         )}
@@ -396,32 +380,73 @@ export function ExportDialog({
         )}
 
         {exportKind === 'video' && videoFormat === 'gif' && (
-          <>
-            <label className="export-field">
-              <span className="export-label">GIF duration</span>
-              <input aria-label="GIF duration" type="number" min="0.25" max={Math.min(timelineDuration, MAX_GIF_DURATION)} step="0.25" value={gifDuration} onChange={(event) => setGifDuration(Number(event.currentTarget.value))} disabled={busy} />
-            </label>
-            <label className="export-field">
-              <span className="export-label">GIF frame rate</span>
-              <select aria-label="GIF frame rate" value={gifFrameRate} onChange={(event) => setGifFrameRate(Number(event.currentTarget.value) as GifFrameRate)} disabled={busy}>
-                {GIF_FRAME_RATES.map((frameRate) => <option key={frameRate} value={frameRate}>{frameRate} fps</option>)}
-              </select>
-            </label>
-            <label className="export-field">
-              <span className="export-label">GIF palette</span>
-              <select aria-label="GIF palette colors" value={gifColorCount} onChange={(event) => setGifColorCount(Number(event.currentTarget.value) as GifColorCount)} disabled={busy}>
-                {GIF_COLOR_COUNTS.map((colorCount) => <option key={colorCount} value={colorCount}>{colorCount} colors</option>)}
-              </select>
-            </label>
-          </>
+          /* G160 — the effective GIF bounds are visible before a size is chosen. */
+          <div className="export-resolution export-gif-bounds">
+            <span>GIF bounds</span>
+            <b>
+              {fitGifDimensions(canvasWidth, canvasHeight).width} × {fitGifDimensions(canvasWidth, canvasHeight).height} ·{' '}
+              {Math.min(timelineDuration, MAX_GIF_DURATION)}s
+            </b>
+          </div>
         )}
-
-        {exportKind !== 'video' && format !== 'png' && (
-          <label className="export-field">
-            <span className="export-label">Image quality <b>{Math.round(quality * 100)}%</b></span>
-            <input aria-label="Image quality" type="range" min="0.5" max="1" step="0.01" value={quality} onChange={(event) => setQuality(Number(event.currentTarget.value))} disabled={busy} />
-          </label>
-        )}
+        <details className="export-advanced">
+          <summary>More options</summary>
+          <div className="export-advanced-body">
+            {exportKind !== 'video' && (
+              <div className="export-group">
+                <span className="export-label">Quality</span>
+                <div className="export-quality-grid" role="group" aria-label="Export quality">
+                  {([1, 2, 3] as const).map((candidate) => (
+                    <button
+                      key={candidate}
+                      className={`export-quality${activeScale === candidate ? ' is-active' : ''}`}
+                      type="button"
+                      aria-label={`Quality ${candidate}x`}
+                      aria-pressed={activeScale === candidate}
+                      disabled={busy}
+                      onClick={() => applyScale(candidate)}
+                    >
+                      <strong>{candidate}x</strong>
+                      <small>{resolutionLabel(Math.round(canvasWidth * candidate))}</small>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {exportKind !== 'video' && (
+              <label className="export-field">
+                <span className="export-label">Watermark</span>
+                <input aria-label="Watermark text" type="text" maxLength={80} placeholder="Your name" value={watermarkText} onChange={(event) => setWatermarkText(event.currentTarget.value)} disabled={busy} />
+              </label>
+            )}
+            {exportKind === 'video' && videoFormat === 'gif' && (
+              <>
+                <label className="export-field">
+                  <span className="export-label">GIF duration</span>
+                  <input aria-label="GIF duration" type="number" min="0.25" max={Math.min(timelineDuration, MAX_GIF_DURATION)} step="0.25" value={gifDuration} onChange={(event) => setGifDuration(Number(event.currentTarget.value))} disabled={busy} />
+                </label>
+                <label className="export-field">
+                  <span className="export-label">GIF frame rate</span>
+                  <select aria-label="GIF frame rate" value={gifFrameRate} onChange={(event) => setGifFrameRate(Number(event.currentTarget.value) as GifFrameRate)} disabled={busy}>
+                    {GIF_FRAME_RATES.map((frameRate) => <option key={frameRate} value={frameRate}>{frameRate} fps</option>)}
+                  </select>
+                </label>
+                <label className="export-field">
+                  <span className="export-label">GIF palette</span>
+                  <select aria-label="GIF palette colors" value={gifColorCount} onChange={(event) => setGifColorCount(Number(event.currentTarget.value) as GifColorCount)} disabled={busy}>
+                    {GIF_COLOR_COUNTS.map((colorCount) => <option key={colorCount} value={colorCount}>{colorCount} colors</option>)}
+                  </select>
+                </label>
+              </>
+            )}
+            {exportKind !== 'video' && format !== 'png' && (
+              <label className="export-field">
+                <span className="export-label">Image quality <b>{Math.round(quality * 100)}%</b></span>
+                <input aria-label="Image quality" type="range" min="0.5" max="1" step="0.01" value={quality} onChange={(event) => setQuality(Number(event.currentTarget.value))} disabled={busy} />
+              </label>
+            )}
+          </div>
+        </details>
 
         {exportKind === 'video' && videoFormat !== 'gif' && videoCodecAvailability[videoFormat] === 'checking' && (
           <p className="export-note" role="status">Checking browser encoder support…</p>

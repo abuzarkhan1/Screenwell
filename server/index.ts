@@ -1,18 +1,24 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { readAccessToken } from './auth.ts'
 import { migrate } from './db.ts'
+import { createRateLimiter } from './rate-limit.ts'
 import {
   ApiProblem,
   createShare,
   currentUser,
+  deleteAccount,
   deleteProject,
   listProjects,
+  listShares,
   login,
+  loginWithGoogleCredential,
   logout,
   readAsset,
   readShare,
+  readShareAsset,
   refresh,
   register,
+  revokeShare,
   saveAsset,
   saveProject,
 } from './store.ts'
@@ -20,6 +26,7 @@ import {
 const PORT = Number(process.env.PORT ?? 8787)
 const APP_ORIGIN = process.env.APP_ORIGIN ?? 'http://localhost:5173'
 const MAX_BODY_BYTES = 16 * 1024 * 1024
+const AUTH_RATE_LIMIT = Number(process.env.AUTH_RATE_LIMIT ?? 30)
 
 function allowOrigin(origin: string | undefined): string {
   if (origin && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return origin
@@ -69,6 +76,13 @@ function requireUser(request: IncomingMessage): string {
 }
 
 export function createApp() {
+  const authLimiter = createRateLimiter(AUTH_RATE_LIMIT, 60_000)
+  const limitAuth = (request: IncomingMessage) => {
+    const key = request.socket.remoteAddress ?? 'unknown'
+    if (!authLimiter.check(key)) {
+      throw new ApiProblem(429, 'Too many attempts. Wait a minute and try again.')
+    }
+  }
   return createServer(async (request, response) => {
     const respond = (status: number, body: unknown) => send(response, status, body, request.headers.origin)
     const url = new URL(request.url ?? '/', 'http://localhost')
@@ -84,19 +98,34 @@ export function createApp() {
         return
       }
 
+      if (route === 'GET /api/auth/providers') {
+        respond(200, { googleClientId: process.env.GOOGLE_CLIENT_ID?.trim() || null })
+        return
+      }
+
       if (route === 'POST /api/auth/register') {
+        limitAuth(request)
         const body = await readJson(request)
         respond(201, await register(body.email, body.password))
         return
       }
 
       if (route === 'POST /api/auth/login') {
+        limitAuth(request)
         const body = await readJson(request)
         respond(200, await login(body.email, body.password))
         return
       }
 
+      if (route === 'POST /api/auth/google') {
+        limitAuth(request)
+        const body = await readJson(request)
+        respond(200, await loginWithGoogleCredential(body.credential))
+        return
+      }
+
       if (route === 'POST /api/auth/refresh') {
+        limitAuth(request)
         const body = await readJson(request)
         respond(200, await refresh(body.refreshToken))
         return
@@ -114,8 +143,19 @@ export function createApp() {
         return
       }
 
+      if (route === 'DELETE /api/me') {
+        await deleteAccount(requireUser(request))
+        respond(200, { ok: true })
+        return
+      }
+
       if (route === 'GET /api/projects') {
         respond(200, { projects: await listProjects(requireUser(request)) })
+        return
+      }
+
+      if (route === 'GET /api/shares') {
+        respond(200, { shares: await listShares(requireUser(request)) })
         return
       }
 
@@ -155,11 +195,24 @@ export function createApp() {
 
       const shareMatch = url.pathname.match(/^\/api\/projects\/([^/]+)\/shares$/)
       if (shareMatch && request.method === 'POST') {
-        respond(201, await createShare(requireUser(request), decodeURIComponent(shareMatch[1]!)))
+        const userId = requireUser(request)
+        const body = await readJson(request)
+        respond(201, await createShare(userId, decodeURIComponent(shareMatch[1]!), { expiresInDays: body.expiresInDays }))
+        return
+      }
+
+      const sharedAssetRead = url.pathname.match(/^\/api\/shares\/([^/]+)\/assets\/([^/]+)$/)
+      if (sharedAssetRead && request.method === 'GET') {
+        respond(200, await readShareAsset(decodeURIComponent(sharedAssetRead[1]!), decodeURIComponent(sharedAssetRead[2]!)))
         return
       }
 
       const shareRead = url.pathname.match(/^\/api\/shares\/([^/]+)$/)
+      if (shareRead && request.method === 'DELETE') {
+        await revokeShare(requireUser(request), decodeURIComponent(shareRead[1]!))
+        respond(200, { ok: true })
+        return
+      }
       if (shareRead && request.method === 'GET') {
         respond(200, await readShare(decodeURIComponent(shareRead[1]!)))
         return

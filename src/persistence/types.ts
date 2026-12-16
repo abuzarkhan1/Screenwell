@@ -7,7 +7,7 @@ export const MAX_BUNDLE_FILE_BYTES = 64 * 1024 * 1024
 export const MAX_BUNDLE_TOTAL_ASSET_BYTES = 40 * 1024 * 1024
 export const MAX_BUNDLE_ASSETS = 101
 
-export const SUPPORTED_ASSET_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/apng', 'image/bmp', 'image/avif', 'video/mp4', 'video/webm', 'audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/webm', 'audio/ogg'] as const
+export const SUPPORTED_ASSET_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/apng', 'image/bmp', 'image/avif', 'video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v', 'audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/webm', 'audio/ogg'] as const
 
 export type AssetKind = 'screenshot' | 'background' | 'logo' | 'video' | 'audio'
 export type SupportedAssetMimeType = (typeof SUPPORTED_ASSET_MIME_TYPES)[number]
@@ -16,6 +16,7 @@ export interface ProjectAssetInput {
   id: string
   kind: AssetKind
   mime: SupportedAssetMimeType
+  name?: string
   width: number
   height: number
   blob: Blob

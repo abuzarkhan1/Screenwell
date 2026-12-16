@@ -1,15 +1,28 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { PointerEvent } from "react";
 import { Icon } from "../../app/Icon";
 import {
+  BROWSER_CHROME_VARIANTS,
   DEFAULT_CANVAS_EFFECTS,
   DEFAULT_DEVICE_3D_SETTINGS,
   DEFAULT_IMAGE_ADJUSTMENTS,
+  DEVICE_FINISHES,
   MAX_CANVAS_DIMENSION,
   MAX_CANVAS_PIXELS,
-  TEXT_FONT_FAMILIES,
+  NOISE_PRESETS,
+  PORTRAIT_PRESETS,
+  PORTRAIT_SHAPES,
+  SCENE_PRESETS,
+  TEXT_POSITION_PRESETS,
+  VFX_PRESETS,
+  type BrowserChrome,
+  type BrowserChromeVariant,
   type CanvasBackground,
+  type CanvasEffects,
   type CanvasTexturePreset,
+  type CanvasWatermark,
   type Device3DSettings,
+  type DeviceFinish,
   type DeviceLayer,
   type ImageAdjustments,
   type ImageLayer,
@@ -17,7 +30,27 @@ import {
   type Project,
   type ShapeLayer,
   type TextLayer,
+  type TextPositionPreset,
 } from "../../schemas/project";
+import {
+  FONT_BY_FAMILY,
+  FONT_LIBRARY,
+  resolveWeight,
+  supportedWeights,
+  type FontFamily,
+} from "../../rendering/fonts/font-library";
+
+const WEIGHT_LABELS: Record<number, string> = {
+  100: "Thin",
+  200: "Extra light",
+  300: "Light",
+  400: "Regular",
+  500: "Medium",
+  600: "Semibold",
+  700: "Bold",
+  800: "Extra bold",
+  900: "Black",
+};
 import {
   updateCanvasSize,
   updateLayerTransform,
@@ -26,6 +59,11 @@ import {
   generateMagicBackgrounds,
   magicBackgroundPreview,
 } from "../../rendering/backgrounds/magic-backgrounds";
+import {
+  BACKGROUND_COLLECTION_CATEGORIES,
+  BACKGROUND_COLLECTIONS,
+  SOLID_BACKGROUND_SWATCHES,
+} from "../../rendering/backgrounds/background-collections";
 import {
   beginHistoryTransaction,
   commitProject,
@@ -48,7 +86,8 @@ const PRESETS = [
     height: 1350,
   },
   { id: "story", label: "Story", detail: "9:16", width: 1080, height: 1920 },
-  { id: "classic", label: "Classic", detail: "4:3", width: 1200, height: 900 },
+  /* G154 — Classic matches the 1920x1440 HD Classic output so the artboard and the download agree. */
+  { id: "classic", label: "Classic", detail: "4:3", width: 1920, height: 1440 },
 ];
 
 const DEVICE_GROUPS: { category: DeviceCategory; label: string }[] = [
@@ -70,6 +109,7 @@ const FRAME_STYLE_OPTIONS: { value: DeviceLayer["style"]; label: string }[] = [
   { value: "inset-dark", label: "Inset dark" },
   { value: "outline", label: "Outline" },
   { value: "border", label: "Border" },
+  { value: "bezel", label: "Bezel" },
 ];
 
 type GradientBackground = Extract<
@@ -212,9 +252,30 @@ function updateLayer(
     changed = true;
     return next;
   });
-  return changed
-    ? { ...project, updatedAt: new Date().toISOString(), layers }
-    : project;
+  if (!changed) return project;
+  const base = { ...project, updatedAt: new Date().toISOString(), layers };
+  return reconcileTimelineDuration(base);
+}
+
+/**
+ * G148 — a video's effective length is `duration / playbackRate`. Slowing a clip down makes it
+ * longer than the timeline, which silently truncated playback. Grow the timeline to fit the
+ * slowest video layer; never shrink it, since other clips may rely on the current length.
+ */
+function reconcileTimelineDuration(project: Project): Project {
+  const timeline = project.timeline;
+  if (!timeline) return project;
+  const needed = project.layers.reduce((longest, layer) => {
+    if (layer.type !== "video") return longest;
+    const rate = layer.playbackRate ?? 1;
+    const effective = layer.duration / (Number.isFinite(rate) && rate > 0 ? rate : 1);
+    return Math.max(longest, effective);
+  }, 0);
+  if (!Number.isFinite(needed) || needed <= timeline.duration) return project;
+  return {
+    ...project,
+    timeline: { ...timeline, duration: Math.min(600, Math.ceil(needed * 10) / 10) },
+  };
 }
 
 function colorValue(color: string): string {
@@ -454,6 +515,7 @@ export function CanvasInspector({
   onApplyPaletteGradient,
   onError,
 }: CanvasInspectorProps) {
+  const focalPadRef = useRef<HTMLButtonElement>(null);
   const threeDRendererStatus = useEditorStore(
     (state) => state.threeDRendererStatus,
   );
@@ -462,6 +524,7 @@ export function CanvasInspector({
     String(project.canvas.height),
   );
   const [showCustom, setShowCustom] = useState(false);
+  const [collectionCategory, setCollectionCategory] = useState<string>("All");
 
   useEffect(() => {
     setCustomWidth(String(project.canvas.width));
@@ -605,7 +668,7 @@ export function CanvasInspector({
   };
 
   const updateCanvasEffect = (
-    key: "grain" | "vignette" | "textureIntensity",
+    key: "grain" | "vignette" | "textureIntensity" | "noiseIntensity" | "vfxIntensity",
     value: number,
   ) => {
     const current = useProjectStore.getState().project;
@@ -617,14 +680,88 @@ export function CanvasInspector({
     onError(null);
   };
 
-  const setCanvasTexture = (texture: CanvasTexturePreset) => {
+  const commitCanvasEffects = (patch: Partial<CanvasEffects>) => {
     const current = useProjectStore.getState().project;
     commitProject({
       ...current,
       updatedAt: new Date().toISOString(),
-      effects: { ...DEFAULT_CANVAS_EFFECTS, ...current.effects, texture },
+      effects: { ...DEFAULT_CANVAS_EFFECTS, ...current.effects, ...patch },
     });
     onError(null);
+  };
+
+  const updatePortraitEffect = (
+    patch: Partial<NonNullable<CanvasEffects["portrait"]>>,
+    transactional = false,
+  ) => {
+    const current = useProjectStore.getState().project;
+    const basePortrait: NonNullable<CanvasEffects["portrait"]> = current.effects?.portrait ?? {
+      preset: "none",
+      shape: "circle",
+      centerX: 0.5,
+      centerY: 0.5,
+      size: 65,
+      rotation: 0,
+      strength: 60,
+    };
+    const nextProject: Project = {
+      ...current,
+      updatedAt: new Date().toISOString(),
+      effects: {
+        ...DEFAULT_CANVAS_EFFECTS,
+        ...current.effects,
+        portrait: { ...basePortrait, ...patch },
+      },
+    };
+    if (transactional) updateProjectDuringTransaction(nextProject);
+    else commitProject(nextProject);
+    onError(null);
+  };
+
+  const currentPortrait = project.effects?.portrait ?? {
+    preset: "none" as const,
+    shape: "circle" as const,
+    centerX: 0.5,
+    centerY: 0.5,
+    size: 65,
+    rotation: 0,
+    strength: 60,
+  };
+  const updateFocalPointFromPointer = (event: PointerEvent<HTMLButtonElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    updatePortraitEffect({
+      centerX: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
+      centerY: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)),
+    }, true);
+  };
+
+  const updateWatermark = (patch: Partial<CanvasWatermark> | null, transactional = false) => {
+    const current = useProjectStore.getState().project;
+    const nextWatermark: CanvasWatermark | undefined =
+      patch === null
+        ? undefined
+        : {
+            text: current.watermark?.text ?? "Screenwell",
+            style: current.watermark?.style ?? "badge",
+            tone: current.watermark?.tone ?? "light",
+            corner: current.watermark?.corner ?? "bottom-right",
+            size: current.watermark?.size ?? 16,
+            inset: current.watermark?.inset ?? 24,
+            ...patch,
+          };
+    const nextProject: Project = {
+      ...current,
+      updatedAt: new Date().toISOString(),
+      watermark: nextWatermark,
+    };
+    if (transactional) updateProjectDuringTransaction(nextProject);
+    else commitProject(nextProject);
+    onError(null);
+  };
+
+  const setCanvasTexture = (texture: CanvasTexturePreset) => {
+    commitCanvasEffects({ texture });
   };
 
   const imageLayer =
@@ -882,6 +1019,14 @@ export function CanvasInspector({
             />
           </div>
         )}
+        <details className="solid-background-palette">
+          <summary>Colors</summary>
+          <div role="group" aria-label="Solid background colors">
+            {SOLID_BACKGROUND_SWATCHES.map((color) => (
+              <button key={color} type="button" title={color} aria-label={`Use ${color}`} aria-pressed={currentBackground.type === "solid" && currentBackground.color === color} style={{ backgroundColor: color }} onClick={() => setBackground({ type: "solid", color })} />
+            ))}
+          </div>
+        </details>
         {currentBackground.type === "linear" && (
           <RangeField
             label="Gradient angle"
@@ -976,6 +1121,37 @@ export function CanvasInspector({
         {currentBackground.type === "transparent" && (
           <p className="field-help">PNG export preserves transparency.</p>
         )}
+        <div className="background-collections">
+          <div className="collection-tabs" role="group" aria-label="Background collections">
+            {["All", ...BACKGROUND_COLLECTION_CATEGORIES].map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                className={`collection-tab${collectionCategory === cat ? " is-active" : ""}`}
+                onClick={() => setCollectionCategory(cat)}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+          <div className="collection-grid">
+            {BACKGROUND_COLLECTIONS.filter(
+              (item) => collectionCategory === "All" || item.category === collectionCategory,
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="collection-chip"
+                title={`${item.category} · ${item.name}`}
+                aria-label={`${item.category}: ${item.name}`}
+                style={{ background: magicBackgroundPreview(item.background) }}
+                onClick={() => setBackground(item.background)}
+              >
+                <span>{item.name}</span>
+              </button>
+            ))}
+          </div>
+        </div>
       </section>
 
       <section className="inspector-section effects-section">
@@ -1041,6 +1217,326 @@ export function CanvasInspector({
           ends={["Off", "Strong"]}
           onChange={(value) => updateCanvasEffect("vignette", value)}
         />
+        <label className="field select-field">
+          <span>Noise</span>
+          <select
+            aria-label="Noise preset"
+            value={project.effects?.noise ?? "none"}
+            onChange={(event) =>
+              commitCanvasEffects({
+                noise: event.currentTarget.value as NonNullable<CanvasEffects["noise"]>,
+                noiseIntensity: project.effects?.noiseIntensity ?? 32,
+              })
+            }
+          >
+            {NOISE_PRESETS.map((preset) => (
+              <option key={preset} value={preset}>
+                {preset.charAt(0).toUpperCase() + preset.slice(1)}
+              </option>
+            ))}
+          </select>
+        </label>
+        {(project.effects?.noise ?? "none") !== "none" && (
+          <RangeField
+            label="Noise intensity"
+            value={project.effects?.noiseIntensity ?? 32}
+            min={0}
+            max={100}
+            step={1}
+            displayValue={`${project.effects?.noiseIntensity ?? 32}%`}
+            ends={["Subtle", "Strong"]}
+            onChange={(value) => updateCanvasEffect("noiseIntensity", value)}
+          />
+        )}
+        <label className="field select-field">
+          <span>VFX</span>
+          <select
+            aria-label="VFX preset"
+            value={project.effects?.vfx ?? "none"}
+            onChange={(event) =>
+              commitCanvasEffects({
+                vfx: event.currentTarget.value as NonNullable<CanvasEffects["vfx"]>,
+                vfxIntensity: project.effects?.vfxIntensity ?? 50,
+              })
+            }
+          >
+            {VFX_PRESETS.map((preset) => (
+              <option key={preset} value={preset}>
+                {preset.replace(/-/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase())}
+              </option>
+            ))}
+          </select>
+        </label>
+        {(project.effects?.vfx ?? "none") !== "none" && (
+          <RangeField
+            label="VFX intensity"
+            value={project.effects?.vfxIntensity ?? 50}
+            min={0}
+            max={100}
+            step={1}
+            displayValue={`${project.effects?.vfxIntensity ?? 50}%`}
+            ends={["Low", "High"]}
+            onChange={(value) => updateCanvasEffect("vfxIntensity", value)}
+          />
+        )}
+        <div className="field scene-field">
+          <span>Scene</span>
+          <div className="scene-gallery" role="group" aria-label="Scene">
+            {SCENE_PRESETS.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                className={`scene-option${(project.effects?.scene ?? "none") === preset ? " is-active" : ""}`}
+                aria-label={`${preset.charAt(0).toUpperCase() + preset.slice(1)} scene`}
+                aria-pressed={(project.effects?.scene ?? "none") === preset}
+                onClick={() => commitCanvasEffects({ scene: preset })}
+              >
+                <span className={`scene-preview is-${preset}`} aria-hidden="true"><i /><b /></span>
+                <span>{preset.charAt(0).toUpperCase() + preset.slice(1)}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+        <label className="field select-field">
+          <span>Portrait lighting</span>
+          <select
+            aria-label="Portrait preset"
+            value={project.effects?.portrait?.preset ?? "none"}
+            onChange={(event) =>
+              updatePortraitEffect({
+                preset: event.currentTarget.value as NonNullable<CanvasEffects["portrait"]>["preset"],
+              })
+            }
+          >
+            {PORTRAIT_PRESETS.map((preset) => (
+              <option key={preset} value={preset}>
+                {preset.charAt(0).toUpperCase() + preset.slice(1)}
+              </option>
+            ))}
+          </select>
+        </label>
+        {(project.effects?.portrait?.preset ?? "none") !== "none" && (
+          <>
+            <div className="focal-control">
+              <div className="focal-control-head">
+                <span>Focal point</span>
+                <button
+                  className="focal-auto-adjust"
+                  type="button"
+                  onClick={() => updatePortraitEffect({
+                    centerX: selectedLayer ? Math.max(0, Math.min(1, selectedLayer.transform.x / project.canvas.width)) : 0.5,
+                    centerY: selectedLayer ? Math.max(0, Math.min(1, selectedLayer.transform.y / project.canvas.height)) : 0.5,
+                  })}
+                >
+                  Auto adjust
+                </button>
+              </div>
+              <button
+                ref={focalPadRef}
+                className="focal-position-pad"
+                type="button"
+                aria-label={`Focal point at X ${Math.round(currentPortrait.centerX * 100)}%, Y ${Math.round(currentPortrait.centerY * 100)}%. Use arrow keys to move.`}
+                aria-valuetext={`X ${Math.round(currentPortrait.centerX * 100)}%, Y ${Math.round(currentPortrait.centerY * 100)}%`}
+                onPointerDown={(event) => {
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  beginHistoryTransaction();
+                  updateFocalPointFromPointer(event);
+                }}
+                onPointerMove={(event) => {
+                  if (event.buttons === 1) updateFocalPointFromPointer(event);
+                }}
+                onPointerUp={finishHistoryTransaction}
+                onPointerCancel={finishHistoryTransaction}
+                onKeyDown={(event) => {
+                  const step = event.shiftKey ? 0.1 : 0.02;
+                  const patch: { centerX?: number; centerY?: number } = {};
+                  if (event.key === "ArrowLeft") patch.centerX = Math.max(0, currentPortrait.centerX - step);
+                  if (event.key === "ArrowRight") patch.centerX = Math.min(1, currentPortrait.centerX + step);
+                  if (event.key === "ArrowUp") patch.centerY = Math.max(0, currentPortrait.centerY - step);
+                  if (event.key === "ArrowDown") patch.centerY = Math.min(1, currentPortrait.centerY + step);
+                  if (Object.keys(patch).length) {
+                    event.preventDefault();
+                    updatePortraitEffect(patch);
+                  }
+                }}
+              >
+                <span
+                  className={`focal-position-marker is-${currentPortrait.shape}`}
+                  style={{ left: `${currentPortrait.centerX * 100}%`, top: `${currentPortrait.centerY * 100}%`, transform: `translate(-50%, -50%) rotate(${currentPortrait.rotation}deg)` }}
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
+            <label className="field select-field">
+              <span>Focal shape</span>
+              <select
+                aria-label="Portrait shape"
+                value={project.effects?.portrait?.shape ?? "circle"}
+                onChange={(event) =>
+                  updatePortraitEffect({
+                    shape: event.currentTarget.value as NonNullable<CanvasEffects["portrait"]>["shape"],
+                  })
+                }
+              >
+                {PORTRAIT_SHAPES.map((shape) => (
+                  <option key={shape} value={shape}>
+                    {shape.charAt(0).toUpperCase() + shape.slice(1)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <RangeField
+              label="Focal strength"
+              value={project.effects?.portrait?.strength ?? 60}
+              min={0}
+              max={100}
+              step={1}
+              displayValue={`${project.effects?.portrait?.strength ?? 60}%`}
+              ends={["0%", "100%"]}
+              onChange={(value) => updatePortraitEffect({ strength: value }, true)}
+            />
+            <RangeField
+              label="Focal size"
+              value={project.effects?.portrait?.size ?? 65}
+              min={10}
+              max={150}
+              step={1}
+              displayValue={`${project.effects?.portrait?.size ?? 65}%`}
+              ends={["Tight", "Wide"]}
+              onChange={(value) => updatePortraitEffect({ size: value }, true)}
+            />
+            <RangeField
+              label="Focal X"
+              value={project.effects?.portrait?.centerX ?? 0.5}
+              min={0}
+              max={1}
+              step={0.01}
+              displayValue={`${Math.round((project.effects?.portrait?.centerX ?? 0.5) * 100)}%`}
+              ends={["Left", "Right"]}
+              onChange={(value) => updatePortraitEffect({ centerX: value }, true)}
+            />
+            <RangeField
+              label="Focal Y"
+              value={project.effects?.portrait?.centerY ?? 0.5}
+              min={0}
+              max={1}
+              step={0.01}
+              displayValue={`${Math.round((project.effects?.portrait?.centerY ?? 0.5) * 100)}%`}
+              ends={["Top", "Bottom"]}
+              onChange={(value) => updatePortraitEffect({ centerY: value }, true)}
+            />
+            <RangeField
+              label="Focal rotation"
+              value={currentPortrait.rotation}
+              min={-180}
+              max={180}
+              step={1}
+              displayValue={`${currentPortrait.rotation}°`}
+              ends={["−180°", "180°"]}
+              onChange={(value) => updatePortraitEffect({ rotation: value }, true)}
+            />
+          </>
+        )}
+      </section>
+
+      <section className="inspector-section watermark-section">
+        <div className="section-heading">
+          <h3>Watermark</h3>
+          <button
+            type="button"
+            className="palette-trigger"
+            onClick={() => updateWatermark(project.watermark ? null : {})}
+          >
+            {project.watermark ? "Remove" : "Add"}
+          </button>
+        </div>
+        {project.watermark && (
+          <>
+            <label className="field">
+              <span>Label</span>
+              <input
+                type="text"
+                aria-label="Watermark text"
+                maxLength={80}
+                value={project.watermark.text}
+                onChange={(event) =>
+                  updateWatermark({ text: event.currentTarget.value || " " }, true)
+                }
+              />
+            </label>
+            <div className="inspector-grid two-col">
+              <label className="field select-field">
+                <span>Style</span>
+                <select
+                  aria-label="Watermark style"
+                  value={project.watermark.style}
+                  onChange={(event) =>
+                    updateWatermark({
+                      style: event.currentTarget.value as CanvasWatermark["style"],
+                    })
+                  }
+                >
+                  <option value="default">Default</option>
+                  <option value="shadow">Shadow</option>
+                  <option value="glass">Glass</option>
+                  <option value="badge">Badge</option>
+                </select>
+              </label>
+              <label className="field select-field">
+                <span>Tone</span>
+                <select
+                  aria-label="Watermark tone"
+                  value={project.watermark.tone}
+                  onChange={(event) =>
+                    updateWatermark({
+                      tone: event.currentTarget.value as CanvasWatermark["tone"],
+                    })
+                  }
+                >
+                  <option value="light">Light</option>
+                  <option value="dark">Dark</option>
+                </select>
+              </label>
+            </div>
+            <label className="field select-field">
+              <span>Position</span>
+              <select
+                aria-label="Watermark corner"
+                value={project.watermark.corner}
+                onChange={(event) =>
+                  updateWatermark({
+                    corner: event.currentTarget.value as CanvasWatermark["corner"],
+                  })
+                }
+              >
+                <option value="bottom-right">Bottom right</option>
+                <option value="bottom-left">Bottom left</option>
+                <option value="top-right">Top right</option>
+                <option value="top-left">Top left</option>
+              </select>
+            </label>
+            <RangeField
+              label="Size"
+              value={project.watermark.size}
+              min={10}
+              max={72}
+              step={1}
+              displayValue={`${Math.round(project.watermark.size)} px`}
+              ends={["10px", "72px"]}
+              onChange={(value) => updateWatermark({ size: value }, true)}
+            />
+            <RangeField
+              label="Inset"
+              value={project.watermark.inset}
+              min={0}
+              max={120}
+              step={1}
+              displayValue={`${Math.round(project.watermark.inset)} px`}
+              ends={["0px", "120px"]}
+              onChange={(value) => updateWatermark({ inset: value }, true)}
+            />
+          </>
+        )}
       </section>
 
       <section className="inspector-section layer-inspector-section">
@@ -1135,7 +1631,24 @@ export function CanvasInspector({
                   value={textLayer.text}
                   onCommit={(text) =>
                     updateSelectedLayer((layer) =>
-                      layer.type === "text" ? { ...layer, text } : layer,
+                      layer.type === "text"
+                        ? {
+                            ...layer,
+                            text,
+                            // G113 — auto width keeps following the words as they change.
+                            ...(layer.autoWidth
+                              ? {
+                                  width: Math.max(
+                                    80,
+                                    Math.min(
+                                      project.canvas.width - 64,
+                                      Math.round(text.length * layer.fontSize * 0.62 + 32),
+                                    ),
+                                  ),
+                                }
+                              : {}),
+                          }
+                        : layer,
                     )
                   }
                 />
@@ -1162,50 +1675,149 @@ export function CanvasInspector({
                     }
                   />
                 </div>
-                <label className="field select-field">
-                  <span>Font</span>
-                  <select
-                    aria-label="Text font family"
-                    value={textLayer.fontFamily}
-                    onChange={(event) =>
-                      updateSelectedLayer((layer) =>
-                        layer.type === "text"
-                          ? {
-                              ...layer,
-                              fontFamily: event.currentTarget
-                                .value as TextLayer["fontFamily"],
-                            }
-                          : layer,
-                      )
-                    }
-                  >
-                    {TEXT_FONT_FAMILIES.map((font, index) => (
-                      <option key={font} value={font}>
-                        {["Sans serif", "Serif", "Monospace"][index]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <details className="font-picker">
+                  <summary aria-label="Text font family">
+                    <span>Font</span>
+                    <strong>{FONT_BY_FAMILY[textLayer.fontFamily]?.label ?? textLayer.fontFamily}</strong>
+                    <Icon name="down" size={12} />
+                  </summary>
+                  <div className="font-picker-options" role="group" aria-label="Font families">
+                    {(["Sans", "Serif", "Display", "Mono", "Script"] as const).map((genre) => {
+                      const groupFonts = FONT_LIBRARY.filter((font) => font.genre === genre);
+                      if (groupFonts.length === 0) return null;
+                      return (
+                        <div className="font-picker-group" key={genre}>
+                          <span>{genre}</span>
+                          {groupFonts.map((font) => (
+                            <button
+                              key={font.family}
+                              className={`font-picker-option${textLayer.fontFamily === font.family ? " is-active" : ""}`}
+                              type="button"
+                              aria-pressed={textLayer.fontFamily === font.family}
+                              onClick={(event) => {
+                                const nextFamily: FontFamily = font.family;
+                                const fontDef = FONT_BY_FAMILY[nextFamily];
+                                updateSelectedLayer((layer) =>
+                                  layer.type === "text"
+                                    ? {
+                                        ...layer,
+                                        fontFamily: nextFamily,
+                                        fontWeight: resolveWeight(nextFamily, layer.fontWeight),
+                                        fontStyle: fontDef?.italic ? layer.fontStyle : "normal",
+                                      }
+                                    : layer,
+                                );
+                                event.currentTarget.closest("details")?.removeAttribute("open");
+                              }}
+                            >
+                              <span style={{ fontFamily: font.stack, fontWeight: 600 }}>
+                                {(textLayer.text.trim() || "Aa").slice(0, 24)}
+                              </span>
+                              <small>{font.label}</small>
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </details>
                 <label className="field select-field">
                   <span>Weight</span>
                   <select
                     aria-label="Text weight"
-                    value={textLayer.fontWeight}
+                    value={String(resolveWeight(textLayer.fontFamily, textLayer.fontWeight))}
                     onChange={(event) =>
                       updateSelectedLayer((layer) =>
                         layer.type === "text"
                           ? {
                               ...layer,
-                              fontWeight: event.currentTarget
-                                .value as TextLayer["fontWeight"],
+                              fontWeight: Number(event.currentTarget.value),
                             }
                           : layer,
                       )
                     }
                   >
-                    <option value="normal">Regular</option>
-                    <option value="bold">Bold</option>
+                    {supportedWeights(textLayer.fontFamily).map((weight) => (
+                      <option key={weight} value={String(weight)}>
+                        {WEIGHT_LABELS[weight] ?? String(weight)}
+                      </option>
+                    ))}
                   </select>
+                </label>
+                {FONT_BY_FAMILY[textLayer.fontFamily as FontFamily]?.italic && (
+                  <label className="field select-field">
+                    <span>Style</span>
+                    <select
+                      aria-label="Text italic"
+                      value={textLayer.fontStyle === "italic" ? "italic" : "normal"}
+                      onChange={(event) =>
+                        updateSelectedLayer((layer) =>
+                          layer.type === "text"
+                            ? {
+                                ...layer,
+                                fontStyle: event.currentTarget.value as "normal" | "italic",
+                              }
+                            : layer,
+                        )
+                      }
+                    >
+                      <option value="normal">Regular</option>
+                      <option value="italic">Italic</option>
+                    </select>
+                  </label>
+                )}
+                <div className="field-group-label">Position &amp; flow</div>
+                <div className="inspector-segment-row" role="group" aria-label="Text position preset">
+                  {TEXT_POSITION_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={`inspector-segment-btn${textLayer.positionPreset === preset ? " is-active" : ""}`}
+                      aria-pressed={textLayer.positionPreset === preset}
+                      onClick={() => {
+                        const margin = Math.round(project.canvas.width * 0.08);
+                        const nextPos =
+                          preset === "left"
+                            ? { x: margin + (textLayer.width * textLayer.transform.scaleX) / 2, y: project.canvas.height / 2 }
+                            : preset === "right"
+                              ? { x: project.canvas.width - margin - (textLayer.width * textLayer.transform.scaleX) / 2, y: project.canvas.height / 2 }
+                              : preset === "top"
+                                ? { x: project.canvas.width / 2, y: margin + (textLayer.height * textLayer.transform.scaleY) / 2 }
+                                : preset === "bottom"
+                                  ? { x: project.canvas.width / 2, y: project.canvas.height - margin - (textLayer.height * textLayer.transform.scaleY) / 2 }
+                                  : { x: project.canvas.width / 2, y: project.canvas.height / 2 };
+                        updateSelectedLayer((layer) =>
+                          layer.type === "text"
+                            ? {
+                                ...layer,
+                                positionPreset: preset as TextPositionPreset,
+                                transform: { ...layer.transform, ...nextPos },
+                              }
+                            : layer,
+                        );
+                      }}
+                    >
+                      {preset.charAt(0).toUpperCase() + preset.slice(1)}
+                    </button>
+                  ))}
+                </div>
+                <label className="field checkbox-field">
+                  <input
+                    type="checkbox"
+                    aria-label="Auto width"
+                    checked={Boolean(textLayer.autoWidth)}
+                    onChange={(event) => {
+                      const autoWidth = event.currentTarget.checked;
+                      updateSelectedLayer((layer) => {
+                        if (layer.type !== "text") return layer;
+                        const fittedWidth = autoWidth
+                          ? Math.max(80, Math.min(project.canvas.width - 64, Math.round(layer.text.length * layer.fontSize * 0.62 + 32)))
+                          : layer.width;
+                        return { ...layer, autoWidth, width: fittedWidth };
+                      });
+                    }}
+                  />
+                  <span>Auto width</span>
                 </label>
                 <RangeField
                   label="Font size"
@@ -1314,6 +1926,7 @@ export function CanvasInspector({
                     <option value="ellipse">Ellipse</option>
                     <option value="line">Line</option>
                     <option value="arrow">Arrow</option>
+                    <option value="callout">Callout</option>
                   </select>
                 </label>
                 <div className="field-group-label">
@@ -1452,7 +2065,7 @@ export function CanvasInspector({
                     )
                   }
                 />
-                {shapeLayer.kind === "rect" && (
+                {(shapeLayer.kind === "rect" || shapeLayer.kind === "callout") && (
                   <RangeField
                     label="Corner radius"
                     value={shapeLayer.cornerRadius}
@@ -1475,8 +2088,35 @@ export function CanvasInspector({
             )}
 
             {videoLayer && (
-              <div className="field-group-label">
-                Clip duration <span>{videoLayer.duration.toFixed(2)}s</span>
+              <div className="creative-layer-controls">
+                <div className="field-group-label">
+                  Clip duration{" "}
+                  <span>
+                    {(videoLayer.duration / (videoLayer.playbackRate ?? 1)).toFixed(2)}s
+                  </span>
+                </div>
+                <label className="field select-field">
+                  <span>Playback speed</span>
+                  <select
+                    aria-label="Video playback rate"
+                    value={String(videoLayer.playbackRate ?? 1)}
+                    onChange={(event) =>
+                      updateSelectedLayer((layer) =>
+                        layer.type === "video"
+                          ? {
+                              ...layer,
+                              playbackRate: Number(event.currentTarget.value),
+                            }
+                          : layer,
+                      )
+                    }
+                  >
+                    <option value="0.5">0.5×</option>
+                    <option value="1">1×</option>
+                    <option value="1.5">1.5×</option>
+                    <option value="2">2×</option>
+                  </select>
+                </label>
               </div>
             )}
 
@@ -1499,7 +2139,7 @@ export function CanvasInspector({
                     </option>
                     {DEVICE_GROUPS.map(({ category, label }) => {
                       const devices = Object.values(DEVICE_REGISTRY).filter(
-                        (device) => device.category === category,
+                        (device) => device.category === category && device.catalogVisible !== false,
                       );
                       return devices.length > 0 ? (
                         <optgroup key={category} label={label}>
@@ -1688,7 +2328,7 @@ export function CanvasInspector({
                   >
                     {DEVICE_GROUPS.map(({ category, label }) => {
                       const devices = Object.values(DEVICE_REGISTRY).filter(
-                        (device) => device.category === category,
+                        (device) => device.category === category && (device.catalogVisible !== false || device.id === deviceLayer.deviceId),
                       );
                       return devices.length > 0 ? (
                         <optgroup key={category} label={label}>
@@ -1756,6 +2396,27 @@ export function CanvasInspector({
                     3D unavailable · showing 2D
                   </p>
                 )}
+                {/* G079 — the display-only rendition was rendered but had no control. */}
+                <label className="field select-field device-select-field">
+                  <span>Chassis</span>
+                  <select
+                    aria-label="Device chassis"
+                    value={deviceLayer.displayOnly ? "display" : "full"}
+                    onChange={(event) =>
+                      updateSelectedLayer((layer) =>
+                        layer.type === "device"
+                          ? {
+                              ...layer,
+                              displayOnly: event.currentTarget.value === "display",
+                            }
+                          : layer,
+                      )
+                    }
+                  >
+                    <option value="full">Full device</option>
+                    <option value="display">Display only</option>
+                  </select>
+                </label>
                 {deviceLayer.renderMode === "3d" && (
                   <>
                     <div className="field-group-label">Camera &amp; light</div>
@@ -1814,6 +2475,134 @@ export function CanvasInspector({
                   </>
                 )}
                 <label className="field select-field device-select-field">
+                  <span>Finish</span>
+                  <select
+                    aria-label="Device finish"
+                    value={deviceLayer.finish ?? "default"}
+                    onChange={(event) =>
+                      updateSelectedLayer((layer) =>
+                        layer.type === "device"
+                          ? {
+                              ...layer,
+                              finish: event.currentTarget.value as DeviceFinish,
+                            }
+                          : layer,
+                      )
+                    }
+                  >
+                    {DEVICE_FINISHES.map((finish) => (
+                      <option key={finish} value={finish}>
+                        {finish[0]!.toUpperCase() + finish.slice(1)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {DEVICE_REGISTRY[deviceLayer.deviceId].category === "browser" && (
+                  <>
+                    <label className="field select-field device-select-field">
+                      <span>Window</span>
+                      <select
+                        aria-label="Browser style"
+                        value={deviceLayer.chrome?.variant ?? "auto"}
+                        onChange={(event) => {
+                          const variant = event.currentTarget.value as BrowserChromeVariant;
+                          updateSelectedLayer((layer) => {
+                            if (layer.type !== "device") return layer;
+                            const base: BrowserChrome = layer.chrome ?? {
+                              variant: "auto",
+                              theme: "light",
+                              address: "",
+                              uiScale: 1,
+                            };
+                            return { ...layer, chrome: { ...base, variant } };
+                          });
+                        }}
+                      >
+                        {BROWSER_CHROME_VARIANTS.map((variant) => (
+                          <option key={variant} value={variant}>
+                            {variant === "auto"
+                              ? "Auto"
+                              : variant === "safari"
+                                ? "Safari"
+                                : variant === "chrome"
+                                  ? "Chrome"
+                                  : variant === "arc"
+                                    ? "Arc"
+                                    : "Minimal"}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="field select-field device-select-field">
+                      <span>Appearance</span>
+                      <select
+                        aria-label="Browser theme"
+                        value={deviceLayer.chrome?.theme ?? "light"}
+                        onChange={(event) => {
+                          const theme = event.currentTarget.value as BrowserChrome["theme"];
+                          updateSelectedLayer((layer) => {
+                            if (layer.type !== "device") return layer;
+                            const base: BrowserChrome = layer.chrome ?? {
+                              variant: "auto",
+                              theme: "light",
+                              address: "",
+                              uiScale: 1,
+                            };
+                            return { ...layer, chrome: { ...base, theme } };
+                          });
+                        }}
+                      >
+                        <option value="light">Light</option>
+                        <option value="dark">Dark</option>
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span>Address</span>
+                      <input
+                        aria-label="Browser address"
+                        type="text"
+                        maxLength={200}
+                        placeholder="https://example.com"
+                        value={deviceLayer.chrome?.address ?? ""}
+                        onChange={(event) => {
+                          const address = event.currentTarget.value;
+                          updateSelectedLayer((layer) => {
+                            if (layer.type !== "device") return layer;
+                            const base: BrowserChrome = layer.chrome ?? {
+                              variant: "auto",
+                              theme: "light",
+                              address: "",
+                              uiScale: 1,
+                            };
+                            return { ...layer, chrome: { ...base, address } };
+                          });
+                        }}
+                      />
+                    </label>
+                    <RangeField
+                      label="Window scale"
+                      value={deviceLayer.chrome?.uiScale ?? 1}
+                      min={0.75}
+                      max={1.5}
+                      step={0.05}
+                      displayValue={`${Math.round((deviceLayer.chrome?.uiScale ?? 1) * 100)}%`}
+                      ends={["75%", "150%"]}
+                      onChange={(uiScale) =>
+                        updateSelectedLayer((layer) => {
+                          if (layer.type !== "device") return layer;
+                          const base: BrowserChrome = layer.chrome ?? {
+                            variant: "auto",
+                            theme: "light",
+                            address: "",
+                            uiScale: 1,
+                          };
+                          return { ...layer, chrome: { ...base, uiScale } };
+                        }, true)
+                      }
+                    />
+                  </>
+                )}
+                <label className="field select-field device-select-field">
                   <span>Frame style</span>
                   <select
                     aria-label="Frame style"
@@ -1839,6 +2628,7 @@ export function CanvasInspector({
                     <option value="inset-dark">Inset · Dark</option>
                     <option value="outline">Outline</option>
                     <option value="border">Border</option>
+                    <option value="bezel">Bezel</option>
                   </select>
                 </label>
                 <div

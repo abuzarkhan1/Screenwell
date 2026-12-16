@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createEmptyProject, type ImageLayer, type Project } from '../../schemas/project'
 import type { LocalMediaAsset } from '../../features/import/image-import'
-import { getBatchImageSources, MAX_BATCH_ITEMS, MAX_BATCH_OUTPUT_BYTES, validateBatchCapacity } from './batch-sources'
+import { describeBatchResult, getBatchImageSources, MAX_BATCH_ITEMS, MAX_BATCH_OUTPUT_BYTES, validateBatchCapacity } from './batch-sources'
 
 function imageLayer(id: string, assetId: string): ImageLayer {
   return {
@@ -53,5 +53,19 @@ describe('batch image export source selection', () => {
     expect(() => validateBatchCapacity(1200, 675, 51)).toThrow(/at most 50/)
     expect(() => validateBatchCapacity(4000, 4000, 5)).toThrow(/256 MB/)
     expect(() => validateBatchCapacity(1.5, 200, 2)).toThrow(/positive whole numbers/)
+  })
+})
+
+describe('batch export summary', () => {
+  it('reports completed images and names failed ones', () => {
+    expect(describeBatchResult({ count: 2, format: 'png', failures: [] }))
+      .toBe('2 PNG images downloaded as ZIP.')
+    expect(describeBatchResult({ count: 1, format: 'jpeg', failures: [] }))
+      .toBe('1 JPEG image downloaded as ZIP.')
+    expect(describeBatchResult({
+      count: 2,
+      format: 'png',
+      failures: [{ name: 'Broken.png', message: 'Canvas encoding failed.' }],
+    })).toBe('2 PNG images downloaded as ZIP. 1 failed: Broken.png')
   })
 })

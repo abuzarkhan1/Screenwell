@@ -35,6 +35,8 @@ docker compose up -d db
 DATABASE_URL=postgres://screenwell:screenwell@127.0.0.1:55432/screenwell npm run server
 ```
 
+Google sign-in is optional. Set `GOOGLE_CLIENT_ID` for the API and the matching `VITE_GOOGLE_CLIENT_ID` for Vite, then add the app origin to that Google web client. The Google option stays hidden until both sides are configured.
+
 See [docs/backend.md](docs/backend.md) for API endpoints and `server:test` setup.
 
 ## Tech stack

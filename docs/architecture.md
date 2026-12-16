@@ -1,5 +1,7 @@
 # Architecture: Screenwell
 
+> **Implementation status — 15 December 2026.** Local editor, Konva 2D, Three.js 3D adapter, seek-safe timeline and MP4/WebM/GIF export, IndexedDB projects/templates/brand kits, schema migration hook and the optional Node + PostgreSQL API (accounts, sync, expiring revocable share links, rate limiting) are implemented. Billing is removed by product decision (G169, free product); references to subscriptions below are historical target notes. Multi-user collaboration, workspace roles, audit events and object storage remain future work; see `artifacts/REMAINING_WORK.md`.
+
 Version: 0.2  
 Date: 10 December 2026  
 Related: `PRD.md`, `research.md`, `plan.md`

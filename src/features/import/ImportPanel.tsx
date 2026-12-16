@@ -60,6 +60,7 @@ export function ImportPanel({
               <option value="ellipse">Ellipse</option>
               <option value="line">Line</option>
               <option value="arrow">Arrow</option>
+              <option value="callout">Callout</option>
             </select>
           </label>
         </div>

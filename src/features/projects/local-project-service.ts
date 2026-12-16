@@ -1,5 +1,6 @@
 import type { LocalAssetKind, LocalMediaAsset } from '../import/image-import'
 import type { SupportedImageMimeType } from '../import/image-import'
+import type { SupportedVideoMimeType } from '../import/image-import'
 import { disposeLocalAsset, restoreLocalImageAsset, restoreLocalVideoAsset } from '../import/image-import'
 import { IndexedDbProjectRepository } from '../../persistence/indexeddb-repository'
 import { collectReferencedAssetIds } from '../../persistence/validation'
@@ -13,6 +14,7 @@ export function toProjectAssetInputs(assets: Readonly<Record<string, LocalMediaA
     id: asset.id,
     kind: asset.kind,
     mime: asset.mime,
+    name: asset.name,
     width: asset.width,
     height: asset.height,
     blob: asset.blob,
@@ -37,8 +39,8 @@ export async function restoreProjectAssets(projectId: string, project: Project):
       // Audio is restored on demand by the editor, not as a canvas media asset.
       if (asset.kind === 'audio') continue
       if (asset.kind === 'video') {
-        if (asset.mime !== 'video/mp4' && asset.mime !== 'video/webm') throw new Error(`Saved video "${id}" has an invalid MIME type.`)
-        restored.push(await restoreLocalVideoAsset({ ...asset, kind: 'video', mime: asset.mime }))
+        if (!['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v'].includes(asset.mime)) throw new Error(`Saved video "${id}" has an invalid MIME type.`)
+        restored.push(await restoreLocalVideoAsset({ ...asset, kind: 'video', mime: asset.mime as SupportedVideoMimeType }))
       } else {
         if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/apng', 'image/bmp', 'image/avif'].includes(asset.mime)) throw new Error(`Saved image "${id}" has an invalid MIME type.`)
         restored.push(await restoreLocalImageAsset({ ...asset, kind: asset.kind as LocalAssetKind, mime: asset.mime as SupportedImageMimeType }))

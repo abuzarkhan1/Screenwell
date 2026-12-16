@@ -73,8 +73,8 @@ describe('layout presets', () => {
     const tablet = makeDeviceLayerFromImage(watch, 'classic-tablet', project)
 
     expect(phone).toMatchObject({ id: 'screen-a', type: 'device', deviceId: 'notched-phone', screen: { assetId: 'asset-a' } })
-    expect(watch).toMatchObject({ deviceId: 'generic-watch', name: 'Smart watch · Product screen', orientation: 'portrait', screen: { assetId: 'asset-a' } })
-    expect(tablet).toMatchObject({ deviceId: 'classic-tablet', name: 'Classic tablet · Product screen', orientation: 'portrait' })
+    expect(watch).toMatchObject({ deviceId: 'generic-watch', name: 'Apple Watch Ultra · Product screen', orientation: 'portrait', screen: { assetId: 'asset-a' } })
+    expect(tablet).toMatchObject({ deviceId: 'classic-tablet', name: 'iPad Pro 13 (M5) · Product screen', orientation: 'portrait' })
     expect(tablet.transform.scaleX).toBeGreaterThan(0)
   })
 

@@ -21,8 +21,8 @@ export function getInitialImageTransform(
   imageHeight: number,
 ): Transform {
   const fitScale = Math.min(
-    (canvasWidth * 0.68) / imageWidth,
-    (canvasHeight * 0.68) / imageHeight,
+    (canvasWidth * 0.8) / imageWidth,
+    (canvasHeight * 0.8) / imageHeight,
     1,
   )
 
@@ -82,6 +82,33 @@ export function normalizePerspective(perspective: ScenePerspective): ScenePerspe
 export function isIdentityPerspective(perspective?: ScenePerspective | null): boolean {
   if (!perspective) return true
   return Math.abs(perspective.rotationX) < 0.01 && Math.abs(perspective.rotationY) < 0.01
+}
+
+export interface PlanarTilt {
+  scaleX: number
+  scaleY: number
+  skewX: number
+  skewY: number
+}
+
+/**
+ * Computes Konva-compatible foreshortening and skew from a ScenePerspective so plain images
+ * reflect tilt in both canvas preview and static/video export (G093).
+ */
+export function planarTiltTransform(perspective?: ScenePerspective | null): PlanarTilt {
+  if (isIdentityPerspective(perspective)) {
+    return { scaleX: 1, scaleY: 1, skewX: 0, skewY: 0 }
+  }
+  const { rotationX, rotationY, distance } = normalizePerspective(perspective!)
+  const rx = (rotationX * Math.PI) / 180
+  const ry = (rotationY * Math.PI) / 180
+  const depthFactor = 0.24 / Math.max(0.6, distance)
+  return {
+    scaleX: Math.max(0.35, Math.cos(ry)),
+    scaleY: Math.max(0.35, Math.cos(rx)),
+    skewX: Math.sin(rx) * depthFactor,
+    skewY: -Math.sin(ry) * depthFactor,
+  }
 }
 
 export interface ProjectionPoint {
@@ -156,4 +183,10 @@ export function updateCanvasSize(project: Project, width: number, height: number
     updatedAt: new Date().toISOString(),
     canvas: { ...project.canvas, width, height },
   }
+}
+
+/** Computes the clamped media seek timestamp for a video layer given its playback rate (G148). */
+export function videoSeekTime(timelineTime: number, duration: number, playbackRate = 1): number {
+  const rate = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1
+  return Math.max(0, Math.min(duration, timelineTime * rate))
 }

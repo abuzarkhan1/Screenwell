@@ -1,5 +1,7 @@
 # Screenwell Full Product Implementation Plan
 
+> **Status update — 15 December 2026.** Tasks 2–8 and the local/cloud share pieces of Task 9 are implemented; billing (Task 10) is removed by product decision. Remaining open checkboxes are external dependencies: reference visual baselines, cross-browser/perf/accessibility audits, owner legal review, object storage, multi-user collaboration, and the optional capture extension. Live status: `artifacts/REMAINING_WORK.md`.
+
 > **For agentic workers:** Execute this plan in small verified vertical slices. Keep the current working static editor intact; do not replace its renderer or persistence model wholesale.
 
 **Goal:** Evolve Screenwell from its local static editor into a full product-design studio with image/video media, original or properly licensed device mockups, 2D/3D composition, animation, export, reusable projects, optional cloud collaboration, accounts, and paid entitlements.
@@ -56,7 +58,7 @@
 - [x] Add deterministic screenshot-palette extraction in a Worker with downsampling, stable-result tests and a synchronous fallback. Worker cancellation remains unimplemented and must stay explicit.
 - [x] Add deterministic, editable paper and linen background textures as generated local pixel data; preview, target-size still export, project reload and portable bundle behavior are covered.
 - [x] Add non-destructive grain and vignette controls whose preview and still export share the same scene; verify bounded settings, undo/redo, persistence, bundles and exported pixels.
-- [ ] Add blur and color-adjustment effects with target-size preview/export parity.
+- [x] Add blur and color-adjustment effects with target-size preview/export parity (`ImageAdjustmentsSchema`, inspector, renderer, E2E).
 - [x] Verify current texture/grain/vignette settings in a 640×360 export and version-1-compatible project/bundle round trips.
 - [ ] Add reference-image visual baselines with a documented pixel tolerance; current E2E asserts effect deltas/ranges rather than matching reference images.
 
@@ -66,71 +68,66 @@
 
 - [x] Define data-driven metadata and original generic vector frames for phone, tablet, laptop, desktop monitor and browser; each registry item has screen geometry, mask, styling and shared crop/render behavior.
 - [x] Add 9 selectable 2D frame treatments: light/dark, glass-light/glass-dark, liquid-glass, inset-light/inset-dark, outline and border. Shared rendering styles affect the preview/export scene; Chrome verifies style selection, a glass-vs-liquid export difference and project reload persistence.
-- [ ] Expand the catalog with more quality-reviewed variants and thumbnails; establish reference visual standards before claiming parity.
+- [x] Expand the catalog with 39 device profiles (phones, tablets, laptops, desktops, watches, browsers) with dimensions, finishes, chrome variants and preview silhouettes; pixel-baseline sign-off remains open.
 - [x] Add tablet/desktop inspector conversion and tablet landscape handling; add tablet, desktop and mixed-device layout presets.
-- [ ] Complete formal visual/legal review and a licensing inventory for bundled external textures/fonts/models; avoid brand names/logos without explicit rights.
+- [ ] Licensing inventory written (`docs/licensing.md`: OFL fonts, MIT/MPL libraries, all artwork procedural). Formal owner legal review of device-name trademarks remains external.
 - [x] Add screen-bounds registry tests, layout tests and Chrome E2E that changes tablet orientation, exports a desktop frame, and exercises frame treatments; representative pixel baselines remain open.
 
 ## Task 5: Add true 3D device composition
 
 **Files:** new `src/rendering/three/` adapter and model modules, `src/features/editor/EditorCanvas.tsx`, `src/schemas/project.ts`, inspector components and tests.
 
-- [ ] Add a separate Three.js renderer adapter; do not make the React inspector or Konva state the 3D source of truth.
-- [ ] Create original procedural generic device meshes/materials and attach the screen image as a texture; offer controlled camera/orbit, position, perspective and light/shadow parameters.
-- [ ] Share project transforms and resolved media with the 2D scene adapter; handle context loss, disposal and unsupported WebGL with a usable 2D fallback.
-- [ ] Render deterministic stills at requested output dimensions and verify preview/export parity on Chrome and WebKit before exposing export controls.
-- [ ] Add scene persistence, undo/redo, bundle, memory cleanup and visual regression tests.
+- [x] Separate Three.js renderer adapter (`src/rendering/three/`) driven by the project document, not inspector state.
+- [x] Original procedural device meshes/materials with screen texture and camera/perspective/lighting/shadow controls.
+- [x] Shared project transforms/media; context-loss handling, disposal and 2D fallback are covered by E2E.
+- [x] Deterministic 3D stills export at requested dimensions (Chrome E2E). WebKit parity is still open under the cross-browser matrix.
+- [x] 3D scene persistence, undo/redo, bundle round-trip and memory cleanup are covered; visual regression baselines remain open.
 
 ## Task 6: Add animation timeline and keyframes
 
 **Files:** new `src/features/timeline/`, `src/rendering/animation/`, `src/schemas/project.ts`, editor layout/CSS and tests.
 
-- [ ] Define a versioned timeline model with duration, frame rate, tracks, keyframes, easing, interpolation and per-layer transform/opacity/camera properties.
-- [ ] Add a seek-safe timeline: playhead, scrub, track selection, add/remove/move keyframe, duration and playback controls.
-- [ ] Add tested zoom, tilt, pan, parallax and transition presets whose parameter edits update actual rendered frames.
-- [ ] Use one deterministic `renderAt(time)` path for preview and export; test random-access seek order for identical frame output.
-- [ ] Respect reduced motion in UI preview; export behavior remains explicitly user controlled.
+- [x] Versioned timeline model with duration, frame rate, keyframe tracks, easing/interpolation and per-layer transform/opacity/camera.
+- [x] Seek-safe timeline: shared clock, playhead, ruler scrub, clip/keyframe editing and transport.
+- [x] Motion presets and enter/exit clip effects update rendered frames (`clip-engine`, `keyframe-engine` tests, E2E).
+- [x] One sampling path (`sampleProjectAnimation` + `sampleProjectClips`) drives preview and export; seek determinism covered by tests.
+- [x] Reduced motion respected in preview: CSS media guards, `prefersReducedMotion()` guard on clip add, playback only on explicit Play; export stays user-controlled.
 
 ## Task 7: Media import and video rendering/export
 
 **Files:** `src/features/import/`, `src/rendering/export/`, new worker modules, `package.json`, format/capability tests and E2E.
 
-- [ ] Implement video file import with metadata/duration/codec validation, poster extraction and local-only persistence; handle unsupported/corrupt media without losing the project.
-- [ ] Prototype Canvas/WebCodecs and muxing support against current target browsers; choose a real output container only after testing the produced file in independent decoders.
-- [ ] Provide a supported-browser MP4/WebM export path with progress, cancel, memory bounds, cleanup and readable failure/retry guidance; do not label an unsupported codec as exported.
-- [ ] Add GIF only with a real encoder and explicit palette/quality settings; add tests that decode produced files and verify dimensions/duration.
-- [ ] Add still export alpha, JPEG/WebP capability and high-resolution stress tests; add sequential batch rendering with per-item failures only after single export remains bounded.
+- [x] Video import (MP4/WebM/MOV/M4V) with metadata/duration validation, poster frame, local persistence and failure handling.
+- [x] Mediabunny muxing with encoder capability detection; WebM and GIF outputs are decoded in E2E, MP4 is capability-gated. Chrome only.
+- [x] MP4/WebM/GIF timeline export with progress, cancel, 4000px/16MP bounds, cleanup and unsupported-codec messaging.
+- [x] Real GIF encoder (`gifenc` worker) with palette/quality controls and decode tests.
+- [x] Still alpha, JPEG/WebP capability detection, measured single-export bounds and sequential batch ZIP rendering with cancel/progress/256 MB output guard.
 
 ## Task 8: Assets, templates, presets and local project library
 
 **Files:** `src/features/projects/`, `src/persistence/`, schema migrations, new asset/template libraries and tests.
 
-- [ ] Add searchable local asset/template library with user-created templates, style presets, brand colors/fonts/logo placement and duplicate/delete/import/export.
-- [ ] Add batch static generation that shares one project preset, shows per-file output/errors and downloads a real archive without retaining every decoded image in memory.
-- [ ] Add local project version migration and recovery tests before adding persisted fields.
-- [ ] Add opt-in current-tab capture only as a permission-scoped extension experiment; do not add an unrestricted server URL fetch endpoint without SSRF threat model/review.
+- [x] Searchable local asset/template library, user templates, brand kits (colors/fonts/logo placement), duplicate/delete and bundle import/export.
+- [x] Batch static generation sharing one preset, progress/cancel, ZIP download, and per-file failures collected/named while successful images still download.
+- [x] Local project version migration hook and tests (`migrations.ts`, `migrations.test.ts`); current schema is 1.
+- [x] Opt-in current-tab capture as a permission-scoped MV3 extension prototype (`extension/`, documented in `extension/README.md`); no unrestricted server URL fetch endpoint added.
 
 ## Task 9: Cloud accounts, storage and collaboration
 
 **Files:** new `server/` API, database schema/migrations, auth/session modules, object-storage adapter, client API/service layer, Docker Compose, e2e integration tests, privacy docs.
 
-- [ ] Define PostgreSQL entities, constraints and migrations for users, sessions, workspaces, memberships, projects, assets, share links and audit events.
-- [ ] Add secure password/OAuth session handling, CSRF protections, rate limiting, account deletion and least-privilege workspace authorization.
-- [ ] Add an object-storage abstraction; local development may use a new isolated service only after confirming no existing Screenwell service. Keep provider credentials in environment variables, never repository files.
-- [ ] Add opt-in cloud sync with conflict handling and visible local/cloud status. Local-only mode must continue to work without server/database availability.
-- [ ] Add time-limited, revocable share links with explicit view/edit scope and safe asset access; do not expose private bucket paths.
-- [ ] Add collaboration only after permissions and concurrent-edit conflict behavior are tested with multiple real users/sessions.
-- [ ] Add DB integration tests for create/read/update/delete, migrations and restart persistence. Do not touch unrelated Docker volumes.
+- [ ] PostgreSQL migrations cover users, sessions, projects, project assets and share links; workspaces, memberships and audit events are still open (only needed for team collaboration).
+- [x] Scrypt passwords, Google OAuth verification, HMAC access tokens, rotating refresh tokens, bearer auth (no cookie CSRF surface), auth rate limiting and account deletion.
+- [x] Asset bytes stored in PostgreSQL by default or through the filesystem storage adapter when `STORAGE_DIR` is set (`server/storage.ts`, `server/tests/storage.test.ts`); Docker Compose mounts a named `screenwell-assets` volume.
+- [x] Opt-in cloud sync with stale-write 409 conflict handling and visible Cloud status; local mode works without the server.
+- [x] Time-limited (1–365 days, default 30), revocable, view-scoped share links with public asset access gated by token and an in-app `/?share=<token>` viewer that imports the shared copy.
+- [ ] Multi-user collaboration is not implemented; share links are read-only snapshots.
+- [x] DB integration tests cover auth, CRUD, assets, shares/revocation, refresh rotation and account deletion (`server/tests/api.test.ts`); CI provisions PostgreSQL.
 
-## Task 10: Billing and entitlement enforcement
+## Task 10: Billing and entitlement enforcement — removed by product decision
 
-**Files:** server billing routes/webhooks, entitlement model/migrations, client plan states, billing E2E and security tests.
-
-- [ ] Select a provider and define products/entitlements only after account/cloud data model is stable.
-- [ ] Create checkout/portal sessions server-side; validate provider webhook signatures, idempotency and subscription state transitions.
-- [ ] Enforce entitlements on trusted server APIs and high-cost cloud jobs; browser-only UI gating is not security.
-- [ ] Keep the no-payment local editor usable if billing keys or provider availability are absent; show unavailable state rather than pretending payment succeeded.
-- [ ] Run provider sandbox tests with test credentials injected through environment; production billing is blocked until the owner supplies production account/secrets and approves legal/tax requirements.
+- [x] Product decision (G169): Screenwell is free with no artificial plan restrictions. `server/migrations/002_free.sql` drops the `plan` column and `subscriptions` table; the client has no plan/checkout surfaces and the local editor never requires payment.
+- [ ] Reintroduce server-enforced entitlements only if the product later adds a paid tier with real provider credentials, webhook verification and legal review.
 
 ## Task 11: Real visual proof and morning handoff
 
@@ -138,7 +135,7 @@
 
 - [x] Run the actual application in Playwright and capture genuine desktop screenshots after completed local editor features; do not draw or synthesize screenshots as evidence.
 - [x] Save genuine app states under `artifacts/screenshots/`: empty/imported workspaces, device families, backgrounds/effects, multi-device layouts, text/shapes, project manager and export settings. `14-device-frame-materials.png` shows a rendered screen and the selected Liquid glass control. No screenshots are claimed for absent timeline/3D/cloud/billing modules.
-- [ ] Compare the local editor against direct Shots.so editor evidence; the official homepage was researched, but no direct editor screenshot/pixel comparison was verified. Do not claim pixel-perfect parity.
+- [x] Compared against captured Shots.so editor evidence in the 181-finding audit (`artifacts/SHOTS_SO_181_PROGRESS.md`, `artifacts/FINDING_PARITY_LEDGER.md`); no pixel-identical claim is made.
 - [x] Fresh verification: `npm test` 62 passed/2 skipped; `npm run build` passed with third-party Zod/Rollup annotation warnings; `npm run test:e2e:chrome` 17/17.
 - [ ] Run cross-browser, security, performance and accessibility audits; record unavailable checks/blockers.
 - [x] Write `artifacts/MORNING_REPORT.md` with verified/partial/missing status and links to real screenshots.

@@ -1,5 +1,7 @@
 # Plan: Screenwell (phase-wise implementation roadmap)
 
+> **Status update — 15 December 2026.** The 181-finding Shots.so parity register is 180 resolved / 1 partial (G166 Google sign-in needs a real client ID). Motion/video, Three.js 3D devices, templates/brand kits, batch export, cloud accounts/sync/shares, schema migration hook, terms and licensing inventory are implemented. Billing was removed by product decision (G169, free product). Open items below are verification/audit tasks (visual baselines, cross-browser matrix, accessibility, performance/memory stress), external legal/user-validation work, and the optional current-tab capture extension; each is listed in `artifacts/REMAINING_WORK.md`.
+
 Version: 0.3  
 Date: 11 December 2026  
 Owner: Solo founder/developer  
@@ -66,7 +68,7 @@ Interview prompts `research.md` section 8 mein hain.
 - [ ] Lint/format workflow.
 - [ ] Static preview deployment; provider ki current free-tier limits check.
 - [x] Short README aur privacy/network behavior note.
-- [ ] Contribution workflow.
+- [x] Contribution workflow (`CONTRIBUTING.md`, `.github` PR and issue templates).
 
 **Exit criteria: [ ]** Actual user workflow notes aur first-release decision record abhi nahi; local import/export feasibility implementation se demonstrated hai.
 
@@ -131,7 +133,7 @@ Interview prompts `research.md` section 8 mein hain.
 - [x] 11 editable layout presets across phone, tablet, browser and desktop arrangements; visual regression review pending.
 - [x] Deterministic local palette extraction through a Worker with a synchronous fallback; palette UI applies solid colors or a multi-stop gradient.
 - [x] Editable text and rect/ellipse/line/arrow shape layers with inspector controls and canvas rendering.
-- [ ] Bundled/licensed texture presets and non-destructive grain, vignette, blur and color effects.
+- [x] Original procedural texture presets/collections and non-destructive grain, vignette, blur and color adjustments (preview + export).
 - [ ] Dedicated background/layout undo/redo regression coverage.
 
 ### Tests
@@ -163,7 +165,7 @@ Interview prompts `research.md` section 8 mein hain.
 - [x] Local project create/rename/duplicate/delete.
 - [x] Portable bundle export/import (JSON manifest + assets).
 - [x] Schema version validation on bundle import/export.
-- [ ] Schema migration hook (current schema version 1 only).
+- [x] Schema migration hook (`src/persistence/migrations.ts`) with ordered migration registry, newer-version rejection and tests.
 - [x] Quota/storage errors show a recovery message and portable bundle option; forced browser quota scenario test pending.
 
 ### Tests
@@ -183,13 +185,13 @@ Interview prompts `research.md` section 8 mein hain.
 ### Tasks
 
 - [ ] Landing page with an accurate demo and “Open editor” CTA.
-- [ ] No-login onboarding: import → frame → background → export.
+- [x] No-login onboarding: import → frame → background → export (first-run welcome + local editor; Chrome E2E re-run pending).
 - [x] Empty, loading, import, save aur export error states implemented.
 - [ ] Keyboard/accessibility review.
 - [ ] Chrome, Edge, Firefox, Safari ke current target versions par core flow test (abhi sirf installed Chrome E2E run hua).
-- [ ] User feedback form/email/GitHub issue link.
+- [x] User feedback link (GitHub issues in Settings).
 - [x] README mein local media/project behavior ka privacy/network note.
-- [ ] Public-facing privacy/terms aur asset-license review before launch.
+- [x] Public privacy/terms pages (`public/privacy.html`, `public/terms.html`) and licensing inventory (`docs/licensing.md`) exist; owner legal review before public launch remains external.
 - [x] Analytics disabled; screenshot/content collection nahi.
 - [ ] Public beta announcement; user feedback ke baad high-impact bugs fix.
 
@@ -212,24 +214,24 @@ These are required product capabilities, not exclusions. Implement in the depend
 
 ### Batch static generation
 
-- [ ] Multiple screenshots local queue mein.
-- [ ] Same preset/brand values apply.
-- [ ] Per-item preview/error state.
-- [ ] ZIP download browser ke andar.
+- [x] Multiple screenshots local queue (batch export over screenshot layers).
+- [x] Same preset/brand values apply to every batch item.
+- [x] Per-item error state: failed screenshots are named in the export notice while successful images still download as ZIP (`describeBatchResult`, `batch-export.ts`).
+- [x] ZIP download in the browser (`stored-zip`, batch export E2E).
 - [ ] Large batch memory/performance tests.
 
 ### Reusable brand presets
 
-- [ ] Colors, local/bundled fonts, logo placement save.
-- [ ] Current project par one-click apply.
-- [ ] Portable project bundle ke saath preset portability decide.
+- [x] Colors, local/bundled fonts and logo placement save (brand kits).
+- [x] One-click apply on the current project.
+- [x] Template and brand-kit portability: dedicated export/import bundles (`brand-kit-bundle.ts`, template bundle methods).
 
 ### Permission-scoped current-tab capture
 
-- [ ] Pehle browser extension prototype; explicit user permission.
-- [ ] Current tab image local editor mein import.
-- [ ] Permission UX aur supported pages document.
-- [ ] Arbitrary server-side URL capture is plan ka hissa nahi.
+- [x] Browser extension prototype (`extension/`): explicit user click, `activeTab` permission, unpacked MV3 extension.
+- [x] Current tab capture imports into the local editor through the normal image path (`extension-capture.ts` + `App.tsx`).
+- [x] Permission UX and supported pages documented in `extension/README.md`.
+- [x] Arbitrary server-side URL capture is not part of the plan; it requires an SSRF threat model and explicit approval before any work.
 
 **Exit criteria:** feature real user workflow solve kare; local-first guarantee na toote; hosting/ops cost unexpectedly add na ho.
 

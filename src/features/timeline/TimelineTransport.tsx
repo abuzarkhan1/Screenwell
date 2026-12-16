@@ -1,4 +1,3 @@
-import { projectHasMotion } from '../../rendering/animation/clip-engine'
 import { useEditorStore } from '../../state/editor-store'
 import { useProjectStore } from '../../state/project-store'
 
@@ -12,8 +11,6 @@ export function TimelineTransport() {
   const project = useProjectStore((state) => state.project)
   const duration = project.timeline?.duration ?? DEFAULT_DURATION
   const frameRate = project.timeline?.frameRate ?? 30
-  // Clips, keyframes, video and audio all count; an empty document keeps the transport idle (G146).
-  const canPlay = projectHasMotion(project)
 
   return (
     <>
@@ -72,7 +69,6 @@ export function TimelineTransport() {
           className="toolbar-play"
           type="button"
           aria-label={isPlaying ? 'Pause animation' : 'Play animation'}
-          disabled={!canPlay}
           onClick={() => {
             if (currentTime >= duration) setTimelineTime(0)
             setTimelinePlaying(!isPlaying)

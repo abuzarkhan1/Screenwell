@@ -9,16 +9,21 @@ import { useCallback, useEffect, useRef, useState } from 'react'
  */
 type MenuKey = string
 
-let activeKey: MenuKey | null = null
-const listeners = new Set<(key: MenuKey | null) => void>()
-
-function publish(next: MenuKey | null): void {
-  activeKey = next
-  listeners.forEach((listener) => listener(next))
+interface MenuEvent {
+  key: MenuKey | null
+  restoreFocus: boolean
 }
 
-export function closeTransientMenus(): void {
-  if (activeKey !== null) publish(null)
+let activeKey: MenuKey | null = null
+const listeners = new Set<(event: MenuEvent) => void>()
+
+function publish(next: MenuKey | null, restoreFocus = false): void {
+  activeKey = next
+  listeners.forEach((listener) => listener({ key: next, restoreFocus }))
+}
+
+export function closeTransientMenus(restoreFocus = false): void {
+  if (activeKey !== null) publish(null, restoreFocus)
 }
 
 export function activeTransientMenu(): MenuKey | null {
@@ -35,20 +40,29 @@ interface TransientMenuOptions {
 export function useTransientMenu(key: MenuKey, options: TransientMenuOptions = {}) {
   const { dismissOutside = true, restoreFocus = true } = options
   const [open, setOpen] = useState(false)
+  const openRef = useRef(false)
+  openRef.current = open
   const triggerRef = useRef<HTMLElement | null>(null)
   const surfaceRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
-    const listener = (next: MenuKey | null) => {
-      if (next !== key) setOpen(false)
+    const listener = (event: MenuEvent) => {
+      if (event.key !== key) {
+        const wasOpen = openRef.current
+        setOpen(false)
+        if (wasOpen && event.restoreFocus && restoreFocus) {
+          const trigger = triggerRef.current
+          requestAnimationFrame(() => trigger?.focus({ preventScroll: true }))
+        }
+      }
     }
     listeners.add(listener)
     return () => { listeners.delete(listener) }
-  }, [key])
+  }, [key, restoreFocus])
 
   const close = useCallback((restore = restoreFocus) => {
     setOpen(false)
-    if (activeKey === key) publish(null)
+    if (activeKey === key) publish(null, false)
     if (restore) {
       const trigger = triggerRef.current
       // Wait one frame so the surface is unmounted before focus moves.
@@ -76,11 +90,14 @@ export function useTransientMenu(key: MenuKey, options: TransientMenuOptions = {
       const target = event.target
       if (!(target instanceof Node)) return
       if (surfaceRef.current?.contains(target) || triggerRef.current?.contains(target)) return
-      close(false)
+      // Preserve focus when the user deliberately clicks another control.
+      // Restore the trigger only for clicks on non-interactive background.
+      const interactive = target instanceof Element && target.closest('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"]), [contenteditable="true"]')
+      close(restoreFocus && !interactive)
     }
     document.addEventListener('pointerdown', onPointerDown, true)
     return () => document.removeEventListener('pointerdown', onPointerDown, true)
-  }, [close, dismissOutside, open])
+  }, [close, dismissOutside, open, restoreFocus])
 
   return { open, toggle, close, openMenu, triggerRef, surfaceRef, isActive: open }
 }
@@ -95,7 +112,7 @@ export function useEscapeOwnership(onFreeEscape?: () => void): void {
       if (activeKey !== null) {
         event.preventDefault()
         event.stopPropagation()
-        closeTransientMenus()
+        closeTransientMenus(true)
         return
       }
       handler.current?.()

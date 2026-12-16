@@ -55,11 +55,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     })
   },
   selectLayer: (selectedLayerId) => set({ selectedLayerId }),
-  setZoom: (zoom) => set({ zoom: Math.min(2, Math.max(0.5, zoom)) }),
+  setZoom: (zoom) => set({ zoom: Math.min(3, Math.max(0.5, zoom)) }),
   setPan: (pan) => set({ pan }),
   resetViewport: () => set({ zoom: 1, pan: { x: 0, y: 0 } }),
   setThreeDRendererStatus: (threeDRendererStatus) => set({ threeDRendererStatus }),
-  setTimelineTime: (timelineTime) => set({ timelineTime: Math.max(0, Math.min(60, timelineTime)) }),
+  setTimelineTime: (timelineTime) => set({ timelineTime: Math.max(0, Math.min(600, timelineTime)) }),
   setTimelinePlaying: (timelinePlaying) => set({ timelinePlaying }),
   clearEditor: () => {
     Object.values(get().assets).forEach(disposeLocalAsset)

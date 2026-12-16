@@ -1,4 +1,5 @@
 import type { ProjectAssetInput } from '../persistence/types'
+import { collectReferencedAssetIds } from '../persistence/validation'
 import type { Project } from '../schemas/project'
 
 const DEFAULT_API_URL = 'http://127.0.0.1:8787'
@@ -17,6 +18,30 @@ export interface CloudProjectSummary {
   updatedAt: string
 }
 
+export interface CloudShareSummary {
+  token: string
+  projectId: string
+  name: string
+  updatedAt: string
+  expiresAt: string | null
+  scope: string
+}
+
+export interface CloudShareLink {
+  token: string
+  link: string
+  expiresAt: string | null
+  scope: string
+}
+
+export interface SharedProjectResult {
+  project: Project
+  assets: ProjectAssetInput[]
+  updatedAt: string
+  expiresAt: string | null
+  scope: string
+}
+
 export class CloudError extends Error {
   status: number
   constructor(status: number, message: string) {
@@ -29,6 +54,11 @@ export class CloudError extends Error {
 export function apiUrl(): string {
   const configured = (import.meta.env.VITE_API_URL as string | undefined)?.trim()
   return (configured || DEFAULT_API_URL).replace(/\/$/, '')
+}
+
+export async function getGoogleAuthClientId(): Promise<string> {
+  const body = await request<{ googleClientId?: string | null }>('/api/auth/providers')
+  return body.googleClientId?.trim() ?? ''
 }
 
 export function readSession(): CloudSession | null {
@@ -104,6 +134,13 @@ export async function signIn(email: string, password: string): Promise<CloudSess
   }))
 }
 
+export async function signInWithGoogle(credential: string): Promise<CloudSession> {
+  return storeSession(await request<Record<string, unknown>>('/api/auth/google', {
+    method: 'POST',
+    body: JSON.stringify({ credential }),
+  }))
+}
+
 export async function signOut(): Promise<void> {
   const session = readSession()
   writeSession(null)
@@ -117,6 +154,11 @@ export async function signOut(): Promise<void> {
 export async function listCloudProjects(): Promise<CloudProjectSummary[]> {
   const body = await request<{ projects: { id: string; name: string; updatedAt: string }[] }>('/api/projects', { auth: true })
   return body.projects
+}
+
+export async function listCloudShares(): Promise<CloudShareSummary[]> {
+  const body = await request<{ shares: CloudShareSummary[] }>('/api/shares', { auth: true })
+  return body.shares
 }
 
 export async function pushProject(project: Project, assets: readonly ProjectAssetInput[]): Promise<{ id: string; updatedAt: string }> {
@@ -141,6 +183,20 @@ export async function pushProject(project: Project, assets: readonly ProjectAsse
   return saved
 }
 
+function decodeAssetPayload(assetId: string, asset: { mime: string; data: string }): ProjectAssetInput {
+  const binary = atob(asset.data)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
+  return {
+    id: assetId,
+    kind: asset.mime.startsWith('video/') ? 'video' : asset.mime.startsWith('audio/') ? 'audio' : 'screenshot',
+    mime: asset.mime as ProjectAssetInput['mime'],
+    width: 1,
+    height: 1,
+    blob: new Blob([bytes], { type: asset.mime }),
+  }
+}
+
 export async function pullProject(projectId: string, referencedAssetIds: readonly string[]): Promise<{ project: Project; assets: ProjectAssetInput[] }> {
   const projects = await request<{ projects: { id: string; document: unknown }[] }>('/api/projects', { auth: true })
   const document = projects.projects.find((item) => item.id === projectId)?.document
@@ -155,25 +211,61 @@ export async function pullProject(projectId: string, referencedAssetIds: readonl
       throw error
     })
     if (!asset) continue
-    const binary = atob(asset.data)
-    const bytes = new Uint8Array(binary.length)
-    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
-    assets.push({
-      id: assetId,
-      kind: asset.mime.startsWith('video/') ? 'video' : asset.mime.startsWith('audio/') ? 'audio' : 'screenshot',
-      mime: asset.mime as ProjectAssetInput['mime'],
-      width: 1,
-      height: 1,
-      blob: new Blob([bytes], { type: asset.mime }),
-    })
+    assets.push(decodeAssetPayload(assetId, asset))
   }
   return { project: document as Project, assets }
 }
 
-export async function shareProject(projectId: string): Promise<string> {
-  const body = await request<{ token: string }>(`/api/projects/${encodeURIComponent(projectId)}/shares`, {
-    method: 'POST',
-    auth: true,
-  })
-  return `${apiUrl()}/api/shares/${body.token}`
+export function getShareLink(token: string): string {
+  const origin = typeof window === 'undefined' ? '' : window.location.origin
+  return `${origin}/?share=${encodeURIComponent(token)}`
+}
+
+export async function readSharedProject(token: string): Promise<SharedProjectResult> {
+  const body = await request<{ project: Project; updatedAt: string; expiresAt?: string | null; scope?: string }>(
+    `/api/shares/${encodeURIComponent(token)}`,
+  )
+  const assets: ProjectAssetInput[] = []
+  for (const assetId of collectReferencedAssetIds(body.project)) {
+    const asset = await request<{ mime: string; data: string }>(
+      `/api/shares/${encodeURIComponent(token)}/assets/${encodeURIComponent(assetId)}`,
+    ).catch((error: unknown) => {
+      if (error instanceof CloudError && error.status === 404) return null
+      throw error
+    })
+    if (!asset) continue
+    assets.push(decodeAssetPayload(assetId, asset))
+  }
+  return {
+    project: body.project,
+    assets,
+    updatedAt: body.updatedAt,
+    expiresAt: body.expiresAt ?? null,
+    scope: body.scope ?? 'view',
+  }
+}
+
+export async function shareProject(projectId: string, expiresInDays?: number): Promise<CloudShareLink> {
+  const body = await request<{ token: string; expiresAt?: string; scope?: string }>(
+    `/api/projects/${encodeURIComponent(projectId)}/shares`,
+    {
+      method: 'POST',
+      auth: true,
+      body: JSON.stringify(expiresInDays === undefined ? {} : { expiresInDays }),
+    },
+  )
+  return {
+    token: body.token,
+    link: getShareLink(body.token),
+    expiresAt: body.expiresAt ?? null,
+    scope: body.scope ?? 'view',
+  }
+}
+
+export async function revokeShare(token: string): Promise<void> {
+  await request(`/api/shares/${encodeURIComponent(token)}`, { method: 'DELETE', auth: true })
+}
+
+export async function deleteCloudAccount(): Promise<void> {
+  await request('/api/me', { method: 'DELETE', auth: true })
 }

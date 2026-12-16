@@ -24,6 +24,9 @@ services:
       PORT: "8787"
       APP_ORIGIN: http://localhost:5173
       AUTH_SECRET: ${AUTH_SECRET:-local-development-secret-change-me}
+      STORAGE_DIR: /data/assets
+    volumes:
+      - screenwell-assets:/data/assets
     ports:
       - "8787:8787"
     depends_on:
@@ -32,3 +35,4 @@ services:
 
 volumes:
   screenwell-db:
+  screenwell-assets:

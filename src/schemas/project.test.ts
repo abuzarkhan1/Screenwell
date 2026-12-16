@@ -41,7 +41,7 @@ describe('ProjectSchema', () => {
       expect(result.success, `Frame style "${style}" should validate`).toBe(true)
     }
     expect(ProjectSchema.safeParse({ ...project, layers: [{ ...layer, deviceId: 'unlisted-device' }] }).success).toBe(false)
-    expect(ProjectSchema.safeParse({ ...project, layers: [{ ...layer, style: 'metal' }] }).success).toBe(false)
+    expect(ProjectSchema.safeParse({ ...project, layers: [{ ...layer, style: 'hologram' }] }).success).toBe(false)
     expect(ProjectSchema.safeParse({ ...project, layers: [{ ...layer, renderMode: '3d', render3d: DEFAULT_DEVICE_3D_SETTINGS }] }).success).toBe(true)
     expect(ProjectSchema.safeParse({ ...project, layers: [{ ...layer, renderMode: '2d' }] }).success).toBe(true)
     expect(ProjectSchema.safeParse({ ...project, layers: [{ ...layer, renderMode: 'vr' }] }).success).toBe(false)
@@ -171,7 +171,7 @@ describe('ProjectSchema', () => {
       kind: 'rect' as const, width: 420, height: 260, fill: '#dbe8ff', stroke: '#4e74d8',
       strokeWidth: 4, opacity: 1, cornerRadius: 24,
     }
-    for (const kind of ['rect', 'ellipse', 'line', 'arrow'] as const) {
+    for (const kind of ['rect', 'ellipse', 'line', 'arrow', 'callout'] as const) {
       expect(ProjectSchema.safeParse({ ...project, layers: [{ ...shape, kind }] }).success).toBe(true)
     }
     expect(ProjectSchema.safeParse({ ...project, layers: [{ ...shape, height: Number.NaN }] }).success).toBe(false)

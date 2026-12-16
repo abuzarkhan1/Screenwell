@@ -19,9 +19,11 @@ export interface LayoutSlot {
 
 const SHADOW: DeviceLayer['shadow'] = { blur: 28, offsetX: 0, offsetY: 18, opacity: 0.18, color: '#182322' }
 
-function scaleFor(deviceId: DeviceLayer['deviceId'], maxWidth: number, maxHeight: number, canvas = { width: 1200, height: 900 }): number {
+function scaleFor(deviceId: DeviceLayer['deviceId'], maxWidth: number, maxHeight: number, canvas = { width: 1200, height: 900 }, orientation: DeviceLayer['orientation'] = 'portrait'): number {
   const device = DEVICE_REGISTRY[deviceId]
-  return Math.min((canvas.width * maxWidth) / device.width, (canvas.height * maxHeight) / device.height, 4)
+  const width = orientation === 'landscape' ? device.height : device.width
+  const height = orientation === 'landscape' ? device.width : device.height
+  return Math.min((canvas.width * maxWidth) / width, (canvas.height * maxHeight) / height, 4)
 }
 
 type SlotSpec = Omit<LayoutSlot, 'scale'> & { maxWidth: number; maxHeight: number; blank?: boolean }
@@ -66,6 +68,34 @@ export const LAYOUT_SCENES: Record<LayoutPresetId, LayoutScene> = {
     { deviceId: 'generic-tablet', family: 'tablet', x: 0.32, y: 0.5, maxWidth: 0.42, maxHeight: 0.74, rotation: 0, style: 'light' },
     { deviceId: 'generic-phone', family: 'phone', x: 0.66, y: 0.5, maxWidth: 0.22, maxHeight: 0.6, rotation: 0, style: 'dark', blank: true },
     { deviceId: 'generic-watch', family: 'watch', x: 0.84, y: 0.66, maxWidth: 0.12, maxHeight: 0.22, rotation: 0, style: 'outline', blank: true },
+  ] },
+  'laptop-tablet-phone': { id: 'laptop-tablet-phone', slots: [
+    { deviceId: 'generic-laptop', family: 'laptop', x: 0.4, y: 0.5, maxWidth: 0.72, maxHeight: 0.76, rotation: 0, style: 'light' },
+    { deviceId: 'generic-tablet', family: 'tablet', x: 0.72, y: 0.54, maxWidth: 0.36, maxHeight: 0.6, rotation: 0, style: 'dark', blank: true },
+    { deviceId: 'generic-phone', family: 'phone', x: 0.85, y: 0.6, maxWidth: 0.19, maxHeight: 0.52, rotation: 0, style: 'dark', blank: true },
+  ] },
+  'laptop-tablet': { id: 'laptop-tablet', slots: [
+    { deviceId: 'generic-laptop', family: 'laptop', x: 0.42, y: 0.5, maxWidth: 0.76, maxHeight: 0.78, rotation: 0, style: 'light' },
+    { deviceId: 'generic-tablet', family: 'tablet', x: 0.78, y: 0.56, maxWidth: 0.38, maxHeight: 0.64, rotation: 0, style: 'dark', blank: true },
+  ] },
+  'laptop-phone': { id: 'laptop-phone', slots: [
+    { deviceId: 'generic-laptop', family: 'laptop', x: 0.44, y: 0.52, maxWidth: 0.8, maxHeight: 0.8, rotation: 0, style: 'light' },
+    { deviceId: 'generic-phone', family: 'phone', x: 0.8, y: 0.58, maxWidth: 0.23, maxHeight: 0.62, rotation: 0, style: 'dark', blank: true },
+  ] },
+  'desktop-laptop-tablet-phone': { id: 'desktop-laptop-tablet-phone', slots: [
+    { deviceId: 'generic-desktop', family: 'desktop', x: 0.44, y: 0.46, maxWidth: 0.74, maxHeight: 0.78, rotation: 0, style: 'dark' },
+    { deviceId: 'generic-laptop', family: 'laptop', x: 0.28, y: 0.62, maxWidth: 0.48, maxHeight: 0.52, rotation: 0, style: 'light', blank: true },
+    { deviceId: 'generic-tablet', family: 'tablet', x: 0.72, y: 0.6, maxWidth: 0.28, maxHeight: 0.5, rotation: 0, style: 'dark', blank: true },
+    { deviceId: 'generic-phone', family: 'phone', x: 0.86, y: 0.64, maxWidth: 0.16, maxHeight: 0.46, rotation: 0, style: 'light', blank: true },
+  ] },
+  'desktop-laptop-tablet': { id: 'desktop-laptop-tablet', slots: [
+    { deviceId: 'generic-desktop', family: 'desktop', x: 0.48, y: 0.46, maxWidth: 0.78, maxHeight: 0.8, rotation: 0, style: 'dark' },
+    { deviceId: 'generic-laptop', family: 'laptop', x: 0.28, y: 0.62, maxWidth: 0.5, maxHeight: 0.54, rotation: 0, style: 'light', blank: true },
+    { deviceId: 'generic-tablet', family: 'tablet', x: 0.78, y: 0.6, maxWidth: 0.32, maxHeight: 0.54, rotation: 0, style: 'light', blank: true },
+  ] },
+  'desktop-laptop': { id: 'desktop-laptop', slots: [
+    { deviceId: 'generic-desktop', family: 'desktop', x: 0.44, y: 0.48, maxWidth: 0.82, maxHeight: 0.82, rotation: 0, style: 'dark' },
+    { deviceId: 'generic-laptop', family: 'laptop', x: 0.74, y: 0.62, maxWidth: 0.54, maxHeight: 0.56, rotation: 0, style: 'light', blank: true },
   ] },
 }
 
@@ -112,8 +142,17 @@ export interface LayoutSlotPreview {
 }
 
 /** Pixel geometry for DOM thumbnails, normalized from the same slots the scene renderer uses. */
-export function layoutSlotsForPreview(presetId: LayoutPresetId, family: LayoutSlot['family'], width: number, height: number): LayoutSlotPreview[] {
-  return slotsFor(presetId, family, { width, height }).map((slot) => {
+export function layoutSlotsForPreview(presetId: LayoutPresetId, family: LayoutSlot['family'], width: number, height: number, sourceDeviceId?: DeviceLayer['deviceId']): LayoutSlotPreview[] {
+  const slots = slotsFor(presetId, family, { width, height })
+  if (sourceDeviceId && slots[0]?.family === family) {
+    const spec = LAYOUT_SCENES[presetId].slots[0]!
+    slots[0] = {
+      ...slots[0],
+      deviceId: sourceDeviceId,
+      scale: scaleFor(sourceDeviceId, spec.maxWidth, spec.maxHeight, { width, height }),
+    }
+  }
+  return slots.map((slot) => {
     const device = slot.deviceId ? DEVICE_REGISTRY[slot.deviceId] : null
     const spec = LAYOUT_SCENES[presetId].slots.find((item) => item.x === slot.x && item.y === slot.y)
     // Blank slots show a dimmed blank screen of the same size (G088: partner slot stays blank).
@@ -139,9 +178,51 @@ export function applyLayoutScene(project: Project, sourceLayerId: string, preset
   const source = project.layers[sourceIndex]
   if (!source || source.locked || (source.type !== 'image' && source.type !== 'device')) return project
 
-  const family = sourceFamily(source)
+  // Keeping a plain screenshot in screenshot family on single-slot center/angled layouts avoids
+  // unexpectedly turning a screenshot into a phone or browser (G089).
+  if (source.type === 'image' && (presetId === 'phone-center' || presetId === 'phone-tilt')) {
+    const angled = presetId === 'phone-tilt'
+    const updated: ImageLayer = {
+      ...source,
+      transform: {
+        ...source.transform,
+        x: project.canvas.width / 2,
+        y: project.canvas.height / 2,
+        rotation: angled ? -8 : 0,
+      },
+      ...(angled ? { perspective: { rotationX: 6, rotationY: -22, distance: 1.6 } } : { perspective: undefined }),
+    }
+    return {
+      ...project,
+      updatedAt: new Date().toISOString(),
+      layers: project.layers.map((layer) => (layer.id === source.id ? updated : layer)),
+    }
+  }
+
+  const isComboWithFixedPrimary =
+    presetId === 'browser-phone' ||
+    presetId === 'tablet-phone' ||
+    presetId === 'phone-watch' ||
+    presetId === 'tablet-phone-watch' ||
+    presetId.startsWith('laptop-') ||
+    presetId.startsWith('desktop-')
+  const primarySpecFamily = LAYOUT_SCENES[presetId].slots[0]?.family ?? 'browser'
+  const family =
+    source.type === 'device' && !isComboWithFixedPrimary
+      ? sourceFamily(source)
+      : primarySpecFamily
   const slots = slotsFor(presetId, family, project.canvas)
   const specs = LAYOUT_SCENES[presetId].slots
+  // Preserve the exact model and orientation already selected for the source device (G088).
+  // Layout geometry is then recalculated against that model's real frame dimensions.
+  if (source.type === 'device' && slots[0] && slots[0].family === sourceFamily(source)) {
+    const primarySpec = specs[0]!
+    slots[0] = {
+      ...slots[0],
+      deviceId: source.deviceId,
+      scale: scaleFor(source.deviceId, primarySpec.maxWidth, primarySpec.maxHeight, project.canvas, source.orientation),
+    }
+  }
   const assetId = source.type === 'device' ? source.screen.assetId : source.assetId
   const cleanName = source.name.replace(/^[^·]+ · /, '')
   const perspective = LAYOUT_SCENES[presetId].perspective
@@ -156,9 +237,10 @@ export function applyLayoutScene(project: Project, sourceLayerId: string, preset
       name: `${device.name}${blank ? ' (empty)' : ` · ${cleanName}`}`.slice(0, 80),
       type: 'device',
       deviceId: slot.deviceId,
-      orientation: 'portrait',
+      orientation: index === 0 && source.type === 'device' ? source.orientation : 'portrait',
       style: slot.style,
       finish: source.type === 'device' ? source.finish : undefined,
+      ...(device.category === 'watch' ? { watchBand: source.type === 'device' ? source.watchBand ?? 'sport' : 'sport' as const } : {}),
       visible: true,
       locked: false,
       transform: {
@@ -171,9 +253,14 @@ export function applyLayoutScene(project: Project, sourceLayerId: string, preset
       shadow: { ...SHADOW },
       ...(perspective ? { perspective } : {}),
     }
-    // A blank slot keeps the device ready to receive media without borrowing the source screen.
-    if (blank) return []
-    return [{ ...base, screen: { assetId, crop: source.type === 'device' ? source.screen.crop : { x: 0.5, y: 0.5, zoom: 1 } } }]
+    // A blank partner slot creates an editable secondary device without cloning the source screenshot (G085, G088).
+    return [{
+      ...base,
+      screen: {
+        assetId: blank ? '' : assetId,
+        crop: !blank && source.type === 'device' ? source.screen.crop : { x: 0.5, y: 0.5, zoom: 1 },
+      },
+    }]
   })
 
   const layers = project.layers.filter((layer) => layer.id !== sourceLayerId)

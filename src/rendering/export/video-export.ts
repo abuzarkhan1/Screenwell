@@ -49,7 +49,7 @@ export async function getEncodableVideoCodec(
 ): Promise<VideoCodec | null> {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1
     || width > 4000 || height > 4000 || width * height > 16_000_000
-    || (frameRate !== 24 && frameRate !== 30 && frameRate !== 60)) return null
+    || (frameRate !== 24 && frameRate !== 30 && frameRate !== 60 && frameRate !== 90)) return null
 
   try {
     const { Mp4OutputFormat, Quality, WebMOutputFormat, VIDEO_CODECS, getFirstEncodableVideoCodec } = await import('mediabunny')
@@ -74,11 +74,11 @@ function validateOptions(options: Pick<TimelineVideoExportOptions, 'width' | 'he
     || options.width * options.height > 16_000_000) {
     throw new RangeError('Video dimensions must be no more than 4,000 pixels per side and 16 megapixels total.')
   }
-  if (!Number.isFinite(options.duration) || options.duration < 0.25 || options.duration > 60) {
-    throw new RangeError('Video duration must be between 0.25 and 60 seconds.')
+  if (!Number.isFinite(options.duration) || options.duration < 0.25 || options.duration > 600) {
+    throw new RangeError('Video duration must be between 0.25 and 600 seconds.')
   }
-  if (options.frameRate !== 24 && options.frameRate !== 30 && options.frameRate !== 60) {
-    throw new RangeError('Video frame rate must be 24, 30, or 60 fps.')
+  if (options.frameRate !== 24 && options.frameRate !== 30 && options.frameRate !== 60 && options.frameRate !== 90) {
+    throw new RangeError('Video frame rate must be 24, 30, 60, or 90 fps.')
   }
 }
 

@@ -14,9 +14,10 @@
     "test:e2e": "playwright test",
     "test:e2e:chrome": "playwright test --config=playwright.chrome.config.ts",
     "server": "node server/index.ts",
-    "server:test": "node --test server/tests/api.test.ts",
+    "server:test": "node --test server/tests/*.test.ts",
     "db:up": "docker compose up -d db",
-    "db:down": "docker compose down"
+    "db:down": "docker compose down",
+    "check": "tsc --noEmit && vitest run"
   },
   "dependencies": {
     "@fontsource-variable/archivo": "^5.3.1",

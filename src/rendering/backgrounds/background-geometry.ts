@@ -19,9 +19,9 @@ const cleanDirection = (value: number) => (Math.abs(value) < 1e-12 ? 0 : value)
 export function getLinearGradientEndpoints(width: number, height: number, angleDegrees: number): GradientEndpoints {
   const safeWidth = Math.max(1, Number.isFinite(width) ? width : 1)
   const safeHeight = Math.max(1, Number.isFinite(height) ? height : 1)
-  // Matches CSS linear-gradient(angle + 90deg): 0deg points up, angles run clockwise,
+  // Matches CSS linear-gradient(angle): 0deg points up, angles run clockwise,
   // so the screen-space vector is (sin, -cos) of the CSS angle.
-  const cssRadians = (((Number.isFinite(angleDegrees) ? angleDegrees : 0) + 90) * Math.PI) / 180
+  const cssRadians = ((Number.isFinite(angleDegrees) ? angleDegrees : 0) * Math.PI) / 180
   const directionX = cleanDirection(Math.sin(cssRadians))
   const directionY = cleanDirection(-Math.cos(cssRadians))
   const length = Math.abs(directionX) * safeWidth + Math.abs(directionY) * safeHeight

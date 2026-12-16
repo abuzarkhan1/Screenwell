@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
+import type { PointerEvent as ReactPointerEvent } from 'react'
 import { Icon } from '../../app/Icon'
 import { DEVICE_REGISTRY } from '../../rendering/devices/device-registry'
 import type {
@@ -7,6 +8,7 @@ import type {
   AnimationResponse,
   Layer,
   Project,
+  ProjectAudio,
   TextUnit,
 } from '../../schemas/project'
 import {
@@ -15,8 +17,10 @@ import {
   EXIT_EFFECTS,
 } from '../../schemas/project'
 import { sampleProjectAnimation } from '../../rendering/animation/keyframe-engine'
+import { sampleClipEffect } from '../../rendering/animation/clip-engine'
+import { mediaPreviewUrl } from '../import/image-import'
 import type { ScenePerspective } from '../../rendering/scene/geometry'
-import { commitProject } from '../../state/history-store'
+import { beginHistoryTransaction, commitProject, finishHistoryTransaction, updateProjectDuringTransaction } from '../../state/history-store'
 import { useEditorStore } from '../../state/editor-store'
 import { useProjectStore } from '../../state/project-store'
 import {
@@ -26,8 +30,11 @@ import {
 } from './AnimationTimeline'
 import { createId, type AnimationKeyframe, type Timeline } from '../../schemas/project'
 import { quantizeTimelineTime } from '../../rendering/animation/keyframe-engine'
+import { useTimelineClock } from './use-timeline-clock'
+import { prefersReducedMotion } from './reduced-motion'
+import { TimelineTransport } from './TimelineTransport'
 
-export const TIMELINE_LIMITS = { min: 1, max: 30, default: 10 }
+export const TIMELINE_LIMITS = { min: 1, max: 600, default: 10 }
 
 const MOTION_PRESETS: { id: MotionPreset; label: string }[] = [
   { id: 'rise', label: 'Rise' },
@@ -49,7 +56,7 @@ const PHASE_EFFECTS: Record<AnimationPhase, { id: string; label: string }[]> = {
 const DEFAULT_EFFECT: Record<AnimationPhase, string> = {
   enter: 'fade',
   emphasis: 'pulse',
-  exit: 'fade-out',
+  exit: 'fade',
 }
 
 const RESPONSES: { id: AnimationResponse; label: string }[] = [
@@ -148,14 +155,21 @@ interface MotionTimelineProps {
   selectedLayer?: Layer
   /** Rendered by the transport when the dock is open; kept separate so the transport can live in the toolbar. */
   onClose: () => void
+  onAddAudio: () => void
+  onRemoveAudio: () => void
+  onAudioChange: (changes: Partial<ProjectAudio>) => void
 }
 
-export function MotionTimeline({ project, selectedLayer, onClose }: MotionTimelineProps) {
+export function MotionTimeline({ project, selectedLayer, onClose, onAddAudio, onRemoveAudio, onAudioChange }: MotionTimelineProps) {
   const currentTime = useEditorStore((state) => state.timelineTime)
   const setTimelineTime = useEditorStore((state) => state.setTimelineTime)
   const setTimelinePlaying = useEditorStore((state) => state.setTimelinePlaying)
   const selectLayer = useEditorStore((state) => state.selectLayer)
+  const assets = useEditorStore((state) => state.assets)
   const duration = project.timeline?.duration ?? TIMELINE_LIMITS.default
+  // G133 — the dock owns the frame loop so Play advances the clock whether or not the
+  // transport is mounted.
+  useTimelineClock(duration)
   const clips = useMemo(
     () => (project.timeline?.clips ?? []).slice().sort((a, b) => a.start - b.start),
     [project.timeline?.clips],
@@ -169,16 +183,37 @@ export function MotionTimeline({ project, selectedLayer, onClose }: MotionTimeli
   }, [currentTrack, currentTime, project.timeline?.frameRate])
   const maxKeyframeTime = Math.max(0, ...tracks.flatMap((track) => track.keyframes.map((frame) => frame.time)))
   const [activeClipId, setActiveClipId] = useState<string | null>(null)
+  const [hoverTime, setHoverTime] = useState<number | null>(null)
+  const clipDragRef = useRef<{
+    clipId: string
+    pointerId: number
+    edge: 'start' | 'end'
+    pointerX: number
+    trackWidth: number
+    start: number
+    duration: number
+  } | null>(null)
   const activeClip = clips.find((clip) => clip.id === activeClipId) ?? null
   const activeLayer = activeClip
     ? project.layers.find((layer) => layer.id === activeClip.layerId)
     : undefined
+  const activeMediaId = activeLayer?.type === 'device'
+    ? activeLayer.screen.assetId
+    : activeLayer?.type === 'image' || activeLayer?.type === 'video'
+      ? activeLayer.assetId
+      : ''
+  const activeMediaUrl = activeMediaId ? mediaPreviewUrl(assets[activeMediaId]) : undefined
   const animatedLayerIds = new Set([
     ...clips.map((clip) => clip.layerId),
     ...tracks.map((track) => track.layerId),
   ])
+  const mediaLayerIds = new Set(project.layers.flatMap((layer) => {
+    if (layer.type === 'device') return layer.screen.assetId ? [layer.id] : []
+    if (layer.type === 'image' || layer.type === 'video') return [layer.id]
+    return []
+  }))
   const lanes = project.layers.filter(
-    (layer) => animatedLayerIds.has(layer.id) || layer.id === selectedLayer?.id,
+    (layer) => animatedLayerIds.has(layer.id) || mediaLayerIds.has(layer.id) || layer.id === selectedLayer?.id,
   )
   const videoLayers = lanes.filter((layer) => layer.type === 'video')
   const canAnimate = Boolean(selectedLayer)
@@ -271,16 +306,70 @@ export function MotionTimeline({ project, selectedLayer, onClose }: MotionTimeli
     seekTo(quantizeTimelineTime(currentTime, next))
   }
 
-  const addClip = (phase: AnimationPhase) => {
+  const addClip = (phase: AnimationPhase, startAt = currentTime) => {
     if (!selectedLayer) return
-    const clip = makeClip(selectedLayer, phase, Math.min(currentTime, duration - 0.5))
+    const clip = makeClip(selectedLayer, phase, Math.max(0, Math.min(startAt, duration - 0.5)))
     commitClip(useProjectStore.getState().project, clip)
     setActiveClipId(clip.id)
+    if (prefersReducedMotion()) setTimelinePlaying(false)
   }
 
   const patchClip = (patch: Partial<AnimationClip>) => {
     if (!activeClip) return
     commitClip(useProjectStore.getState().project, { ...activeClip, ...patch })
+  }
+
+  const startClipResize = (event: ReactPointerEvent<HTMLButtonElement>, clip: AnimationClip, edge: 'start' | 'end') => {
+    event.preventDefault()
+    event.stopPropagation()
+    const track = event.currentTarget.closest('.motion-lane-track')
+    const rect = track?.getBoundingClientRect()
+    if (!rect?.width) return
+    event.currentTarget.setPointerCapture(event.pointerId)
+    beginHistoryTransaction()
+    clipDragRef.current = {
+      clipId: clip.id,
+      pointerId: event.pointerId,
+      edge,
+      pointerX: event.clientX,
+      trackWidth: rect.width,
+      start: clip.start,
+      duration: clip.duration,
+    }
+  }
+
+  const moveClipResize = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = clipDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    const frameRate = project.timeline?.frameRate ?? 30
+    const step = 1 / frameRate
+    const delta = ((event.clientX - drag.pointerX) / drag.trackWidth) * duration
+    const quantize = (value: number) => Math.round(value / step) * step
+    const end = drag.start + drag.duration
+    const nextStart = drag.edge === 'start'
+      ? Math.max(0, Math.min(end - step, quantize(drag.start + delta)))
+      : drag.start
+    const nextDuration = drag.edge === 'start'
+      ? end - nextStart
+      : Math.max(step, Math.min(duration - drag.start, quantize(drag.duration + delta)))
+    const current = useProjectStore.getState().project
+    const timeline = current.timeline ?? DEFAULT_TIMELINE
+    updateProjectDuringTransaction({
+      ...current,
+      updatedAt: new Date().toISOString(),
+      timeline: {
+        ...timeline,
+        clips: (timeline.clips ?? []).map((item) => item.id === drag.clipId
+          ? { ...item, start: nextStart, duration: nextDuration }
+          : item),
+      },
+    })
+  }
+
+  const finishClipResize = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (clipDragRef.current?.pointerId !== event.pointerId) return
+    clipDragRef.current = null
+    finishHistoryTransaction()
   }
 
   const seekTo = (time: number) => {
@@ -337,6 +426,7 @@ export function MotionTimeline({ project, selectedLayer, onClose }: MotionTimeli
             <option value={24}>24</option>
             <option value={30}>30</option>
             <option value={60}>60</option>
+            <option value={90}>90</option>
           </select>
         </label>
         <label className="motion-duration">
@@ -354,9 +444,18 @@ export function MotionTimeline({ project, selectedLayer, onClose }: MotionTimeli
           />
           <span>s</span>
         </label>
+        {!project.audio && (
+          <button className="motion-audio-add" type="button" onClick={onAddAudio}>
+            <Icon name="music" size={13} /> Audio
+          </button>
+        )}
         <button className="motion-close" type="button" aria-label="Close animate dock" onClick={onClose}>
           <Icon name="close" size={14} />
         </button>
+      </div>
+
+      <div className="motion-transport-row" aria-label="Timeline transport">
+        <TimelineTransport />
       </div>
 
       <div className="motion-ruler-row">
@@ -405,99 +504,208 @@ export function MotionTimeline({ project, selectedLayer, onClose }: MotionTimeli
         </div>
       </div>
 
-      <div className="motion-lanes">
-        {lanes.length === 0 && (
-          <button className="motion-empty" type="button" disabled={!canAnimate} onClick={() => addClip('enter')}>
-            <Icon name="diamonds" size={13} /> Add animation
-          </button>
-        )}
-        {lanes.map((layer) => {
-          const laneClips = clips.filter((clip) => clip.layerId === layer.id)
-          return (
-            <div className={`motion-lane${layer.id === selectedLayer?.id ? ' is-selected' : ''}`} key={layer.id}>
-              <button className="motion-lane-label" type="button" onClick={() => selectLayer(layer.id)} title={layer.name}>
-                <span className="motion-lane-kind">{layerKind(layer)}</span>
-                <span className="motion-lane-name">{layer.name}</span>
-              </button>
-              <div
-                className="motion-lane-track"
-                onDoubleClick={(event) => {
-                  const rect = event.currentTarget.getBoundingClientRect()
-                  const start = ((event.clientX - rect.left) / Math.max(1, rect.width)) * duration
-                  const clip = makeClip(layer, 'enter', start)
-                  commitClip(useProjectStore.getState().project, clip)
-                  setActiveClipId(clip.id)
-                }}
-              >
-                {laneClips.map((clip) => (
+      <div className="motion-lanes-wrap">
+        <div className="motion-playhead-overlay" aria-hidden="true">
+          <span className="motion-gutter" />
+          <div className="motion-playhead-track">
+            <span className="motion-playhead-line" style={{ left: `${Math.min(100, (currentTime / duration) * 100)}%` }} />
+          </div>
+        </div>
+        <div className="motion-lanes">
+          {lanes.length === 0 && (
+            <button className="motion-empty" type="button" disabled={!canAnimate} onClick={() => addClip('enter')}>
+              <Icon name="diamonds" size={13} /> Add animation
+            </button>
+          )}
+          {lanes.map((layer) => {
+            const laneClips = clips.filter((clip) => clip.layerId === layer.id)
+            const assetId = layer.type === 'device' ? layer.screen.assetId : layer.type === 'image' || layer.type === 'video' ? layer.assetId : ''
+            const thumbUrl = assetId ? mediaPreviewUrl(assets[assetId]) : undefined
+            return (
+              <div className={`motion-lane${layer.id === selectedLayer?.id ? ' is-selected' : ''}`} key={layer.id}>
+                <button className="motion-lane-label" type="button" onClick={() => selectLayer(layer.id)} title={layer.name}>
+                  {thumbUrl ? (
+                    <img className="motion-lane-thumb" src={thumbUrl} alt="" />
+                  ) : (
+                    <span className="motion-lane-kind">{layerKind(layer)}</span>
+                  )}
+                  <span className="motion-lane-name">{layer.name}</span>
+                </button>
+                <div
+                  className={`motion-lane-track${thumbUrl && (layer.type !== 'video' || (project.timeline?.lanes?.video ?? true)) ? ' has-media' : ''}`}
+                  onMouseMove={(event) => {
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    setHoverTime(Math.max(0, Math.min(duration, ((event.clientX - rect.left) / Math.max(1, rect.width)) * duration)))
+                  }}
+                  onMouseLeave={() => setHoverTime(null)}
+                  onClick={(event) => {
+                    if ((event.target as HTMLElement).closest('.motion-clip')) return
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    const start = ((event.clientX - rect.left) / Math.max(1, rect.width)) * duration
+                    const clip = makeClip(layer, 'enter', start)
+                    commitClip(useProjectStore.getState().project, clip)
+                    setActiveClipId(clip.id)
+                    seekTo(clip.start)
+                  }}
+                >
+                  {thumbUrl && (layer.type !== 'video' || (project.timeline?.lanes?.video ?? true)) && (
+                    <span
+                      className={`motion-media-filmstrip${layer.type === 'video' ? ' is-video' : ''}`}
+                      style={{
+                        left: 0,
+                        width: `${layer.type === 'video' ? Math.min(100, (layer.duration / (layer.playbackRate ?? 1) / duration) * 100) : 100}%`,
+                        backgroundImage: `linear-gradient(rgba(255,255,255,.34),rgba(255,255,255,.34)),url("${thumbUrl}")`,
+                      }}
+                      aria-hidden="true"
+                      title={layer.type === 'video' ? `${layer.duration.toFixed(1)}s · ${layer.playbackRate ?? 1}×` : undefined}
+                    />
+                  )}
+                  {hoverTime !== null && layer.id === selectedLayer?.id && (
+                    <span className="motion-hover-time" style={{ left: `${(hoverTime / duration) * 100}%` }} aria-hidden="true">
+                      {hoverTime.toFixed(2)}s
+                    </span>
+                  )}
+                  {laneClips.map((clip) => (
+                    <div
+                      key={clip.id}
+                      className={`motion-clip is-${clip.phase}${clip.id === activeClipId ? ' is-active' : ''}`}
+                      role="group"
+                      aria-label={`${phaseLabel(clip.phase)} ${toOption(clip.effect).label}`}
+                      style={{
+                        left: `${(clip.start / duration) * 100}%`,
+                        width: `${Math.max(2, (clip.duration / duration) * 100)}%`,
+                      }}
+                    >
+                      <button
+                        className="motion-clip-label"
+                        type="button"
+                        aria-label={`${clip.effect} ${phaseLabel(clip.phase)} for ${layer.name}, ${clip.start.toFixed(2)} to ${(clip.start + clip.duration).toFixed(2)} seconds`}
+                        aria-pressed={clip.id === activeClipId}
+                        onClick={() => {
+                          setActiveClipId(clip.id)
+                          seekTo(clip.start)
+                        }}
+                      >{toOption(clip.effect).label}</button>
+                      <button
+                        className="motion-clip-edge is-start"
+                        type="button"
+                        aria-label={`Adjust start of ${phaseLabel(clip.phase)} for ${layer.name}`}
+                        onPointerDown={(event) => startClipResize(event, clip, 'start')}
+                        onPointerMove={moveClipResize}
+                        onPointerUp={finishClipResize}
+                        onPointerCancel={finishClipResize}
+                      />
+                      <button
+                        className="motion-clip-edge is-end"
+                        type="button"
+                        aria-label={`Adjust end of ${phaseLabel(clip.phase)} for ${layer.name}`}
+                        onPointerDown={(event) => startClipResize(event, clip, 'end')}
+                        onPointerMove={moveClipResize}
+                        onPointerUp={finishClipResize}
+                        onPointerCancel={finishClipResize}
+                      />
+                    </div>
+                  ))}
+                  {layer.id === selectedLayer?.id && (
+                    <button
+                      className="motion-hover-add"
+                      type="button"
+                      aria-label={`Add animation for ${layer.name}`}
+                      style={{ left: `${(Math.max(0, Math.min(duration, hoverTime ?? currentTime)) / duration) * 100}%` }}
+                      onClick={() => addClip('enter', hoverTime ?? currentTime)}
+                    >
+                      <Icon name="plus" size={11} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+          {currentTrack && (
+            <div className="motion-lane is-track" key="track">
+              <div className="motion-lane-label">
+                <span className="motion-lane-kind">Keyframes</span>
+                <span className="motion-lane-name">{selectedLayer?.name ?? 'Layer'}</span>
+              </div>
+              <div className="motion-lane-track">
+                {currentTrack.keyframes.slice(0, -1).map((frame, index) => {
+                  const next = currentTrack.keyframes[index + 1]!;
+                  return (
+                    <span
+                      key={`${frame.id}-interval`}
+                      className="motion-interval-strip"
+                      aria-hidden="true"
+                      style={{
+                        left: `${duration > 0 ? frame.time / duration * 100 : 0}%`,
+                        width: `${duration > 0 ? Math.max(0, (next.time - frame.time) / duration * 100) : 0}%`,
+                      }}
+                    />
+                  );
+                })}
+                {currentTrack.keyframes.map((frame) => (
                   <button
-                    key={clip.id}
-                    className={`motion-clip is-${clip.phase}${clip.id === activeClipId ? ' is-active' : ''}`}
+                    key={frame.id}
+                    className={`timeline-keyframe${Math.abs(frame.time - currentTime) < 1 / 60 ? ' is-current' : ''}`}
                     type="button"
-                    style={{
-                      left: `${(clip.start / duration) * 100}%`,
-                      width: `${Math.max(2, (clip.duration / duration) * 100)}%`,
-                    }}
-                    aria-label={`${clip.effect} ${phaseLabel(clip.phase)} for ${layer.name}, ${clip.start.toFixed(2)} to ${(clip.start + clip.duration).toFixed(2)} seconds`}
-                    onClick={() => {
-                      setActiveClipId(clip.id)
-                      seekTo(clip.start)
-                    }}
-                  >
-                    {toOption(clip.effect).label}
-                  </button>
+                    style={{ left: `${Math.min(99.5, (frame.time / duration) * 100)}%` }}
+                    aria-label={`Keyframe at ${frame.time.toFixed(2)} seconds`}
+                    onClick={() => seekTo(frame.time)}
+                  />
                 ))}
-                {layer.id === selectedLayer?.id && (
-                  <button
-                    className="motion-hover-add"
-                    type="button"
-                    aria-label={`Add animation for ${layer.name}`}
-                    onClick={() => addClip('enter')}
-                  >
-                    <Icon name="plus" size={11} />
-                  </button>
-                )}
               </div>
             </div>
-          )
-        })}
-        {currentTrack && (
-          <div className="motion-lane is-track" key="track">
-            <div className="motion-lane-label">
-              <span className="motion-lane-kind">Keyframes</span>
-              <span className="motion-lane-name">{selectedLayer?.name ?? 'Layer'}</span>
-            </div>
-            <div className="motion-lane-track">
-              {currentTrack.keyframes.map((frame) => (
-                <button
-                  key={frame.id}
-                  className={`timeline-keyframe${Math.abs(frame.time - currentTime) < 1 / 60 ? ' is-current' : ''}`}
-                  type="button"
-                  style={{ left: `${Math.min(99.5, (frame.time / duration) * 100)}%` }}
-                  aria-label={`Keyframe at ${frame.time.toFixed(2)} seconds`}
-                  onClick={() => seekTo(frame.time)}
-                />
-              ))}
-            </div>
-          </div>
-        )}
-        {project.timeline?.lanes?.video &&
-          videoLayers.map((layer) => (
-            <div className="motion-lane is-video" key={`video-${layer.id}`}>
-              <div className="motion-lane-label">
-                <span className="motion-lane-kind">Video</span>
-                <span className="motion-lane-name">{layer.name}</span>
+          )}
+          {project.audio && (
+            <div className="motion-lane is-audio">
+              <div className="motion-lane-label" title={project.audio.name}>
+                <span className="motion-lane-kind"><Icon name="music" size={11} /></span>
+                <span className="motion-lane-name">{project.audio.name}</span>
               </div>
               <div className="motion-lane-track">
                 <span
-                  className="motion-clip is-enter is-video"
-                  style={{ left: 0, width: '100%' }}
+                  className="motion-audio-clip"
+                  style={{
+                    left: `${Math.min(100, (project.audio.offset / duration) * 100)}%`,
+                    width: `${Math.max(0, Math.min(100, (project.audio.duration / duration) * 100))}%`,
+                  }}
+                  title={`${project.audio.name} · ${project.audio.duration.toFixed(1)}s`}
                 >
-                  {layer.type === 'video' ? `${(layerLength(layer) / 1000).toFixed(1)}s` : ''}
+                  <span>{project.audio.name}</span>
                 </span>
               </div>
+              <div className="motion-audio-controls">
+                <label className="motion-audio-volume">
+                  <span className="motion-sr">Audio volume</span>
+                  <input
+                    aria-label="Audio volume"
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    value={project.audio.volume}
+                    onChange={(event) => onAudioChange({ volume: Number(event.currentTarget.value) })}
+                  />
+                </label>
+                <label className="motion-audio-offset">
+                  <span className="motion-sr">Audio start time</span>
+                  <input
+                    aria-label="Audio start time"
+                    type="number"
+                    min="0"
+                    max={Math.max(0, duration - 0.05)}
+                    step="0.1"
+                    value={Number(project.audio.offset.toFixed(1))}
+                    onChange={(event) => onAudioChange({ offset: Math.max(0, Number(event.currentTarget.value) || 0) })}
+                  />
+                  <span>s</span>
+                </label>
+                <button className="motion-audio-remove" type="button" aria-label="Remove audio" onClick={onRemoveAudio}>
+                  <Icon name="trash" size={12} />
+                </button>
+              </div>
             </div>
-          ))}
+          )}
+        </div>
       </div>
 
       {!activeClip && selectedLayer && (
@@ -560,6 +768,36 @@ export function MotionTimeline({ project, selectedLayer, onClose }: MotionTimeli
               ))}
             </select>
           </label>
+          <div className="motion-effect-gallery" role="group" aria-label={`${phaseLabel(activeClip.phase)} effects`}>
+            {PHASE_EFFECTS[activeClip.phase].map((option) => {
+              const sample = sampleClipEffect({ ...activeClip, effect: option.id }, 0.5)
+              const sampleStyle = {
+                opacity: sample.opacity,
+                transform: `translate(${sample.offsetX * 0.25}px, ${sample.offsetY * 0.25}px) scale(${sample.scale}) rotate(${sample.rotation}deg)`,
+                filter: `blur(${sample.blur * 0.2}px)`,
+              }
+              return (
+              <button
+                key={option.id}
+                type="button"
+                className={`motion-effect-chip is-${activeClip.phase}${activeClip.effect === option.id ? ' is-active' : ''}`}
+                aria-pressed={activeClip.effect === option.id}
+                onClick={() => patchClip({ effect: option.id })}
+              >
+                <span className="motion-effect-preview" aria-hidden="true">
+                  {activeMediaUrl ? (
+                    <img src={activeMediaUrl} alt="" style={sampleStyle} />
+                  ) : activeLayer.type === 'text' ? (
+                    <span className="motion-effect-text-sample" style={{ ...sampleStyle, fontFamily: activeLayer.fontFamily, fontWeight: activeLayer.fontWeight }}>{(activeLayer.text || 'Aa').slice(0, 8)}</span>
+                  ) : (
+                    <span className="motion-effect-shape-sample" style={sampleStyle} />
+                  )}
+                </span>
+                <span>{option.label}</span>
+              </button>
+              )
+            })}
+          </div>
           <label className="motion-field">
             <span>Response</span>
             <select
@@ -670,6 +908,17 @@ export function MotionTimeline({ project, selectedLayer, onClose }: MotionTimeli
               />
             </label>
           )}
+          {activeClip.phase === 'enter' && (
+            <label className="motion-field is-action">
+              <input
+                type="checkbox"
+                aria-label="Mirror exit"
+                checked={Boolean(activeClip.mirror)}
+                onChange={(event) => patchClip({ mirror: event.currentTarget.checked })}
+              />
+              <span>Mirror</span>
+            </label>
+          )}
           <button
             className="motion-remove"
             type="button"
@@ -713,10 +962,6 @@ function patchPerspective(clip: AnimationClip, layer: Layer, patch: Partial<Scen
 
 function commitTimelineOn(project: Project, timeline: Timeline): void {
   commitProject({ ...project, updatedAt: new Date().toISOString(), timeline })
-}
-
-function layerLength(layer: Layer): number {
-  return layer.type === 'video' ? layer.duration : 0
 }
 
 /**

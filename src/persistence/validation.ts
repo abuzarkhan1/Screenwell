@@ -1,4 +1,5 @@
 import { ProjectSchema, type Project } from '../schemas/project'
+import { migrateProjectDocument } from './migrations'
 import {
   MAX_ASSET_BYTES,
   MAX_ASSET_DIMENSION,
@@ -13,7 +14,7 @@ const ASSET_ID_MAX_LENGTH = 256
 const CONTENT_HASH_MAX_LENGTH = 256
 
 export function validateProject(value: unknown): Project {
-  const result = ProjectSchema.safeParse(value)
+  const result = ProjectSchema.safeParse(migrateProjectDocument(value))
   if (!result.success) {
     const detail = result.error.issues
       .map((issue) => `${issue.path.join('.') || 'project'}: ${issue.message}`)
@@ -59,10 +60,11 @@ export function validateEncodedImageMetadata(
   bytes: Uint8Array,
 ): void {
   if (mime.startsWith('audio/')) return
-  if (mime === 'video/mp4' || mime === 'video/webm') {
-    const validContainer = mime === 'video/mp4'
-      ? bytes.length >= 12 && matchesAscii(bytes, 4, 'ftyp')
-      : bytes.length >= 4 && startsWithBytes(bytes, 0, [0x1a, 0x45, 0xdf, 0xa3])
+  if (mime.startsWith('video/')) {
+    const validContainer = mime === 'video/webm'
+      ? bytes.length >= 4 && startsWithBytes(bytes, 0, [0x1a, 0x45, 0xdf, 0xa3])
+      : ['video/mp4', 'video/quicktime', 'video/x-m4v'].includes(mime)
+        && bytes.length >= 12 && matchesAscii(bytes, 4, 'ftyp')
     if (!validContainer) {
       throw new PersistenceError('invalid-asset', `Asset "${assetId}" bytes do not match the declared ${mime} container.`)
     }
@@ -113,7 +115,7 @@ function validateAssetFields(asset: ProjectAssetInput): Omit<ProjectAssetInput, 
 
   const mime = typeof asset.mime === 'string' ? asset.mime.toLowerCase() : ''
   if (!SUPPORTED_ASSET_MIME_TYPES.includes(mime as (typeof SUPPORTED_ASSET_MIME_TYPES)[number])) {
-    throw new PersistenceError('invalid-asset', `Asset "${asset.id}" must be PNG, APNG, GIF, JPEG, WebP, BMP, AVIF, MP4, WebM, or a supported audio format.`)
+    throw new PersistenceError('invalid-asset', `Asset "${asset.id}" must be PNG, APNG, GIF, JPEG, WebP, BMP, AVIF, MP4, WebM, MOV, M4V, or a supported audio format.`)
   }
   if ((asset.kind === 'video') !== mime.startsWith('video/')) {
     throw new PersistenceError('invalid-asset', `Asset "${asset.id}" kind and MIME type do not match.`)
@@ -148,6 +150,11 @@ function validateAssetFields(asset: ProjectAssetInput): Omit<ProjectAssetInput, 
     throw new PersistenceError('invalid-asset', `Asset "${asset.id}" Blob MIME type does not match its metadata.`)
   }
 
+  const name = typeof asset.name === 'string' ? asset.name.trim() : undefined
+  if (name !== undefined && (!name || name.length > 255 || /[\u0000-\u001f]/.test(name))) {
+    throw new PersistenceError('invalid-asset', `Asset "${asset.id}" has an invalid name.`)
+  }
+
   if (asset.contentHash !== undefined
     && (typeof asset.contentHash !== 'string' || asset.contentHash.length > CONTENT_HASH_MAX_LENGTH)) {
     throw new PersistenceError('invalid-asset', `Asset "${asset.id}" has invalid content hash metadata.`)
@@ -160,6 +167,7 @@ function validateAssetFields(asset: ProjectAssetInput): Omit<ProjectAssetInput, 
     width: asset.width,
     height: asset.height,
     blob: asset.blob,
+    ...(name === undefined ? {} : { name }),
     ...(asset.createdAt === undefined ? {} : { createdAt: asset.createdAt }),
     ...(asset.contentHash === undefined ? {} : { contentHash: asset.contentHash }),
   }

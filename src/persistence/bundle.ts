@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { ProjectSchema, type Project } from '../schemas/project'
-import { collectReferencedAssetIds, validateEncodedImageMetadata, validateProjectAssetInput } from './validation'
+import { collectReferencedAssetIds, validateEncodedImageMetadata, validateProject, validateProjectAssetInput } from './validation'
 import {
   MAX_ASSET_BYTES,
   MAX_ASSET_DIMENSION,
@@ -34,6 +34,7 @@ const bundleAssetSchema = z.object({
   id: z.string().min(1).max(256),
   kind: z.enum(['screenshot', 'background', 'logo', 'video', 'audio']),
   mime: z.enum(SUPPORTED_ASSET_MIME_TYPES),
+  name: z.string().min(1).max(255).optional(),
   width: z.number().int().min(1).max(MAX_ASSET_DIMENSION),
   height: z.number().int().min(1).max(MAX_ASSET_DIMENSION),
   createdAt: z.string().datetime(),
@@ -98,6 +99,7 @@ export async function exportProjectBundle(
       mime: asset.mime,
       width: asset.width,
       height: asset.height,
+      ...(asset.name === undefined ? {} : { name: asset.name }),
       createdAt: asset.createdAt,
       ...(asset.contentHash === undefined ? {} : { contentHash: asset.contentHash }),
       data: encodeBase64(bytes),
@@ -133,11 +135,15 @@ export async function parseProjectBundle(input: Blob | string): Promise<ParsedPr
     throw new PersistenceError('invalid-bundle', detail)
   }
 
-  const projectResult = ProjectSchema.safeParse(envelopeResult.data.project)
-  if (!projectResult.success) {
-    throw new PersistenceError('invalid-project', 'The bundle contains an invalid or unsupported project schema.')
+  let project: Project
+  try {
+    project = validateProject(envelopeResult.data.project)
+  } catch (error) {
+    if (error instanceof PersistenceError && error.code === 'invalid-project') {
+      throw new PersistenceError('invalid-project', 'The bundle contains an invalid or unsupported project schema.', error)
+    }
+    throw error
   }
-  const project = projectResult.data
 
   const seenAssetIds = new Set<string>()
   let totalAssetBytes = 0
@@ -165,6 +171,7 @@ export async function parseProjectBundle(input: Blob | string): Promise<ParsedPr
       mime: encodedAsset.mime,
       width: encodedAsset.width,
       height: encodedAsset.height,
+      ...(encodedAsset.name === undefined ? {} : { name: encodedAsset.name }),
       createdAt: encodedAsset.createdAt,
       ...(encodedAsset.contentHash === undefined ? {} : { contentHash: encodedAsset.contentHash }),
       blob: new Blob([bytes], { type: encodedAsset.mime }),

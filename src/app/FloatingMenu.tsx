@@ -7,6 +7,7 @@ interface FloatingMenuProps {
   className: string
   role: 'menu' | 'group'
   label: string
+  surfaceRef?: (node: HTMLDivElement | null) => void
   children: ReactNode
 }
 
@@ -14,7 +15,7 @@ interface FloatingMenuProps {
  * Menus that belong to a trigger inside the rail, rendered at the document root so
  * the rail's overflow can never clip them.
  */
-export function FloatingMenu({ anchor, open, className, role, label, children }: FloatingMenuProps) {
+export function FloatingMenu({ anchor, open, className, role, label, surfaceRef, children }: FloatingMenuProps) {
   const ref = useRef<HTMLDivElement>(null)
   const [box, setBox] = useState<{ top: number; left: number } | null>(null)
 
@@ -50,7 +51,10 @@ export function FloatingMenu({ anchor, open, className, role, label, children }:
 
   return createPortal(
     <div
-      ref={ref}
+      ref={(node) => {
+        ref.current = node
+        surfaceRef?.(node)
+      }}
       className={`${className} is-floating`}
       role={role}
       aria-label={label}

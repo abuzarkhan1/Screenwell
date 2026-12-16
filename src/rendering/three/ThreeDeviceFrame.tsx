@@ -85,6 +85,7 @@ export function ThreeDeviceFrame({ layer, camera, image, width, height, onStatus
           deviceId={layer.deviceId}
           image={image}
           style={layer.style}
+          watchBand={layer.watchBand}
           crop={layer.screen.crop}
           shadow={layer.shadow}
         />

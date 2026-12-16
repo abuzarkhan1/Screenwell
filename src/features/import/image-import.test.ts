@@ -9,7 +9,9 @@ describe('getVideoFileError', () => {
   it('accepts MP4 and WebM and rejects unrelated codecs and files over the local limit', () => {
     expect(getVideoFileError(imageFile('clip.mp4', 'video/mp4'))).toBeNull()
     expect(getVideoFileError(imageFile('clip.webm', 'video/webm'))).toBeNull()
-    expect(getVideoFileError(imageFile('clip.mov', 'video/quicktime'))).toContain('MP4 or WebM')
+    expect(getVideoFileError(imageFile('clip.mov', 'video/quicktime'))).toBeNull()
+    expect(getVideoFileError(imageFile('clip.m4v', 'video/x-m4v'))).toBeNull()
+    expect(getVideoFileError(imageFile('clip.avi', 'video/x-msvideo'))).toContain('MP4, WebM, MOV, or M4V')
     expect(getVideoFileError(imageFile('large.webm', 'video/webm', MAX_IMAGE_BYTES + 1))).toContain('25 MB')
     expect(getVideoFileError(imageFile('empty.webm', 'video/webm', 0))).toContain('empty')
   })

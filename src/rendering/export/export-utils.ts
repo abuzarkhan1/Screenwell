@@ -1,5 +1,5 @@
-export const MAX_EXPORT_DIMENSION = 4000
-export const MAX_EXPORT_PIXELS = 16_000_000
+export const MAX_EXPORT_DIMENSION = 6000
+export const MAX_EXPORT_PIXELS = 32_000_000
 
 export type StaticImageFormat = 'png' | 'jpeg' | 'webp'
 export type StaticImageMimeType = 'image/png' | 'image/jpeg' | 'image/webp'

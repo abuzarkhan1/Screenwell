@@ -7,8 +7,8 @@ describe('scene geometry', () => {
     expect(getInitialImageTransform(1200, 675, 1600, 900)).toEqual({
       x: 600,
       y: 337.5,
-      scaleX: 0.51,
-      scaleY: 0.51,
+      scaleX: 0.6,
+      scaleY: 0.6,
       rotation: 0,
     })
   })

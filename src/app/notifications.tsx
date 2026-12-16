@@ -9,6 +9,7 @@ export interface Notification {
   id: number
   message: string
   tone: 'info' | 'error' | 'success'
+  thumbnail?: string
 }
 
 type Listener = (notification: Notification) => void
@@ -21,13 +22,14 @@ let lastAt = 0
 export function notify(
   message: string,
   tone: Notification['tone'] = 'info',
+  thumbnail?: string,
 ): void {
   const now = Date.now()
   // A double click should not stack the same sentence twice.
   if (message === lastMessage && now - lastAt < 1200) return
   lastMessage = message
   lastAt = now
-  const notification = { id: nextId++, message, tone }
+  const notification = { id: nextId++, message, tone, ...(thumbnail ? { thumbnail } : {}) }
   listeners.forEach((listener) => listener(notification))
 }
 
@@ -46,8 +48,9 @@ export function NotificationHost() {
               current.filter((item) => item.id !== notification.id),
             )
             timers.delete(notification.id)
+            if (notification.thumbnail) URL.revokeObjectURL(notification.thumbnail)
           },
-          notification.tone === 'error' ? 4200 : 2600,
+          notification.thumbnail ? 6500 : notification.tone === 'error' ? 4200 : 2600,
         ),
       )
     })
@@ -70,7 +73,8 @@ export function NotificationHost() {
                 : ''
           }`}
         >
-          {item.message}
+          {item.thumbnail && <img className="notification-thumbnail" src={item.thumbnail} alt="" />}
+          <span>{item.message}</span>
         </output>
       ))}
     </div>

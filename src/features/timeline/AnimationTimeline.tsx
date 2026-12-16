@@ -6,7 +6,17 @@ import { useProjectStore } from '../../state/project-store'
 import { Icon } from '../../app/Icon'
 import { quantizeTimelineTime, sampleProjectAnimation } from '../../rendering/animation/keyframe-engine'
 
-export const DEFAULT_TIMELINE: Timeline = { version: 1, duration: 5, frameRate: 30, tracks: [] }
+export const ENTRANCE_PRESETS: { id: MotionPreset; label: string }[] = [
+  { id: 'rise', label: 'Rise' },
+  { id: 'fade', label: 'Fade' },
+  { id: 'zoom', label: 'Zoom' },
+  { id: 'zoom-out', label: 'Zoom out' },
+  { id: 'drift', label: 'Drift' },
+  { id: 'parallax', label: 'Parallax' },
+  { id: 'turn', label: 'Turn' },
+]
+
+export const DEFAULT_TIMELINE: Timeline = { version: 1, duration: 10, frameRate: 30, tracks: [] }
 
 export type MotionPreset = 'rise' | 'zoom' | 'drift' | 'turn' | 'fade' | 'parallax' | 'zoom-out'
 
@@ -290,6 +300,21 @@ export function AnimationTimeline({ project, selectedLayer }: { project: Project
         </div>
         <button className="timeline-add-keyframe" type="button" aria-label="Add keyframe" title="Add keyframe at playhead" disabled={!selectedLayer} onClick={addKeyframe}>◇ <span>Keyframe</span></button>
       </div>
+      <div className="timeline-gallery" role="group" aria-label="Enter motion">
+        {ENTRANCE_PRESETS.map((preset) => (
+          <button
+            key={preset.id}
+            className="timeline-preset-card"
+            type="button"
+            aria-label={`${preset.label} entrance`}
+            disabled={!selectedLayer}
+            onClick={() => createPreset(preset.id)}
+          >
+            <span className={`timeline-preset-preview is-${preset.id}`} aria-hidden="true"><i /></span>
+            {preset.label}
+          </button>
+        ))}
+      </div>
       <div className="timeline-ruler-row">
         <span className="timeline-ruler-gutter" aria-hidden="true" />
         <div
@@ -340,7 +365,13 @@ export function AnimationTimeline({ project, selectedLayer }: { project: Project
       </div>
       <div className="timeline-intro-row">
         <span className="timeline-ruler-gutter" aria-hidden="true" />
-        <span className="timeline-intro-band" aria-hidden="true"><Icon name="diamonds" size={13} /> Intro</span>
+        <span
+          className="timeline-intro-band"
+          aria-hidden="true"
+          style={{ width: `${Math.min(100, 100 / Math.max(1, duration))}%` }}
+        >
+          <Icon name="diamonds" size={13} /> Intro
+        </span>
       </div>
       <button
         className="timeline-hover-row"
@@ -367,6 +398,20 @@ export function AnimationTimeline({ project, selectedLayer }: { project: Project
             <div className={`timeline-track${track.layerId === selectedLayer?.id ? ' is-selected' : ''}`} key={track.id}>
               <button className="timeline-track-label" type="button" onClick={() => selectLayer(track.layerId)} title={trackLayer.name}>{trackLayer.name}</button>
               <div className="timeline-keyframe-lane">
+                {track.keyframes.slice(0, -1).map((frame, index) => {
+                  const next = track.keyframes[index + 1]!;
+                  return (
+                    <span
+                      key={`${frame.id}-span`}
+                      className="timeline-interval-bar"
+                      style={{
+                        left: `${duration > 0 ? frame.time / duration * 100 : 0}%`,
+                        width: `${duration > 0 ? Math.max(0, (next.time - frame.time) / duration * 100) : 0}%`,
+                      }}
+                      aria-hidden="true"
+                    />
+                  );
+                })}
                 {track.keyframes.map((frame) => (
                   <button
                     className={`timeline-keyframe${selectedKeyframe?.id === frame.id ? ' is-active' : ''}`}

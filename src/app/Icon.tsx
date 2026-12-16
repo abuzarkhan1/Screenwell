@@ -47,7 +47,8 @@ type IconName =
   | "bolt"
   | "moon"
   | "sun"
-  | "gauge";
+  | "gauge"
+  | "shuffle";
 
 const paths: Record<IconName, ReactNode> = {
   undo: (
@@ -403,16 +404,26 @@ const paths: Record<IconName, ReactNode> = {
       <circle cx="12" cy="14.4" r="1.9" />
     </>
   ),
+  shuffle: (
+    <>
+      <path d="m16 3 4 4-4 4" />
+      <path d="M4 7h2.5a4 4 0 0 1 3.2 1.6l4.6 6.8a4 4 0 0 0 3.2 1.6H20" />
+      <path d="m16 13 4 4-4 4" />
+      <path d="M4 17h2.5a4 4 0 0 0 2.2-.7M13.3 7.7a4 4 0 0 1 3.2-1.6H20" />
+    </>
+  ),
 };
 
 export function Icon({
   name,
   size = 18,
   className,
+  strokeWidth = 1.7,
 }: {
   name: IconName;
   size?: number;
   className?: string;
+  strokeWidth?: number;
 }) {
   return (
     <svg
@@ -423,7 +434,7 @@ export function Icon({
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.7"
+      strokeWidth={strokeWidth}
       strokeLinecap="round"
       strokeLinejoin="round"
     >

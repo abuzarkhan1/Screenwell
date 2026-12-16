@@ -3,9 +3,28 @@ import type { Project } from '../../schemas/project'
 import type { ProjectTemplateSummary } from '../../persistence/types'
 import type { BrandKitSummary } from '../../schemas/brand-kit'
 import { CloudPanel } from '../cloud/CloudPanel'
-import type { ProjectAssetInput } from '../../persistence/types'
+import type { ProjectAssetInput, StoredProjectAsset } from '../../persistence/types'
 import { STARTER_TEMPLATES, type StarterTemplate, type StarterTemplatePreview } from '../layouts/starter-templates'
 import { Icon } from '../../app/Icon'
+import { localProjectRepository } from './local-project-service'
+
+function AssetLibraryCard({ asset, owner, onUse }: { asset: StoredProjectAsset; owner: string; onUse: (asset: ProjectAssetInput) => Promise<boolean> }) {
+  const [url, setUrl] = useState('')
+  useEffect(() => {
+    const next = URL.createObjectURL(asset.blob)
+    setUrl(next)
+    return () => URL.revokeObjectURL(next)
+  }, [asset.blob])
+  return (
+    <article className="asset-library-card">
+      <div className="asset-library-preview">
+        {asset.kind === 'audio' ? <Icon name="music" size={18} /> : url && asset.kind === 'video' ? <video src={url} muted preload="metadata" /> : url ? <img src={url} alt="" /> : null}
+      </div>
+      <div className="asset-library-copy"><strong>{asset.name || `${asset.kind[0]?.toUpperCase()}${asset.kind.slice(1)} ${asset.id.slice(-6)}`}</strong><span>{owner}</span><small>{asset.width} × {asset.height} · {new Date(asset.createdAt).toLocaleDateString()}</small></div>
+      <button className="text-action" type="button" onClick={() => void onUse(asset)}>Use</button>
+    </article>
+  )
+}
 
 const previewDevices: Record<StarterTemplatePreview, readonly ('phone' | 'browser' | 'tablet' | 'laptop')[]> = {
   phone: ['phone'],
@@ -58,6 +77,7 @@ function StarterTemplateCard({
 
 interface ProjectManagerDialogProps {
   open: boolean
+  initialSection?: 'projects' | 'templates' | 'brand-kits' | 'assets' | 'cloud'
   projects: Project[]
   templates: ProjectTemplateSummary[]
   brandKits: BrandKitSummary[]
@@ -81,13 +101,20 @@ interface ProjectManagerDialogProps {
   onApplyStarterTemplate: (templateId: string) => Promise<boolean>
   canApplyStarterTemplate: boolean
   onDeleteTemplate: (templateId: string) => Promise<boolean>
+  onExportTemplate?: (templateId: string) => Promise<boolean>
+  onImportTemplate?: (file: File) => Promise<boolean>
   onSaveBrandKit: (name: string) => Promise<boolean>
   onUseBrandKit: (brandKitId: string) => Promise<boolean>
   onDeleteBrandKit: (brandKitId: string) => Promise<boolean>
+  onExportBrandKit?: (brandKitId: string) => Promise<boolean>
+  onImportBrandKit?: (file: File) => Promise<boolean>
+  onUseAsset?: (asset: ProjectAssetInput) => Promise<boolean>
+  onBrowseAssetsUpload?: () => void
 }
 
 export function ProjectManagerDialog({
   open,
+  initialSection = 'projects',
   projects,
   templates,
   brandKits,
@@ -111,20 +138,31 @@ export function ProjectManagerDialog({
   onApplyStarterTemplate,
   canApplyStarterTemplate,
   onDeleteTemplate,
+  onExportTemplate = async () => false,
+  onImportTemplate = async () => false,
   onSaveBrandKit,
   onUseBrandKit,
   onDeleteBrandKit,
+  onExportBrandKit = async () => false,
+  onImportBrandKit = async () => false,
+  onUseAsset,
+  onBrowseAssetsUpload,
 }: ProjectManagerDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const templateInputRef = useRef<HTMLInputElement>(null)
+  const brandKitInputRef = useRef<HTMLInputElement>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [nameDraft, setNameDraft] = useState('')
-  const [librarySection, setLibrarySection] = useState<'projects' | 'templates' | 'brand-kits' | 'cloud'>('projects')
+  const [librarySection, setLibrarySection] = useState<'projects' | 'templates' | 'brand-kits' | 'assets' | 'cloud'>('projects')
+  const [assetItems, setAssetItems] = useState<StoredProjectAsset[]>([])
+  const [assetSearch, setAssetSearch] = useState('')
   const [templateName, setTemplateName] = useState('')
   const [templateSearch, setTemplateSearch] = useState('')
   const [brandKitName, setBrandKitName] = useState('')
   const [brandKitSearch, setBrandKitSearch] = useState('')
   const activeProject = projects.find((project) => project.id === activeProjectId)
+  const assetProjectIds = projects.map((project) => project.id).join('\0')
   const visibleTemplates = templates.filter((template) => template.name.toLowerCase().includes(templateSearch.trim().toLowerCase()))
   const visibleStarterTemplates = STARTER_TEMPLATES.filter((template) => template.name.toLowerCase().includes(templateSearch.trim().toLowerCase()))
   const visibleBrandKits = brandKits.filter((brandKit) => brandKit.name.toLowerCase().includes(brandKitSearch.trim().toLowerCase()))
@@ -133,8 +171,18 @@ export function ProjectManagerDialog({
     const dialog = dialogRef.current
     if (!dialog) return
     if (open && !dialog.open) dialog.showModal()
+    if (open) setLibrarySection(initialSection)
     if (!open && dialog.open) dialog.close()
-  }, [open])
+  }, [initialSection, open])
+
+  useEffect(() => {
+    if (!open || librarySection !== 'assets') return
+    let cancelled = false
+    void Promise.all(projects.map((project) => localProjectRepository.listAssets(project.id)))
+      .then((groups) => { if (!cancelled) setAssetItems(groups.flat().sort((a, b) => b.createdAt.localeCompare(a.createdAt))) })
+      .catch(() => { if (!cancelled) setAssetItems([]) })
+    return () => { cancelled = true }
+  }, [assetProjectIds, librarySection, open])
 
   useEffect(() => {
     if (!open) {
@@ -172,7 +220,7 @@ export function ProjectManagerDialog({
     >
       <div className="dialog-header">
         <div>
-          <h2 id="project-dialog-title">{librarySection === 'projects' ? 'Projects' : librarySection === 'templates' ? 'Templates' : librarySection === 'brand-kits' ? 'Brand kits' : 'Cloud'}</h2>
+          <h2 id="project-dialog-title">{librarySection === 'projects' ? 'Projects' : librarySection === 'templates' ? 'Templates' : librarySection === 'brand-kits' ? 'Brand kits' : librarySection === 'assets' ? 'Assets' : 'Cloud'}</h2>
         </div>
         <button className="icon-button dialog-close" type="button" aria-label="Close projects" onClick={onClose} disabled={busy}>
           <Icon name="close" size={17} />
@@ -189,6 +237,7 @@ export function ProjectManagerDialog({
           setLibrarySection('brand-kits')
           setBrandKitName((current) => current || activeProject?.name || 'Untitled brand kit')
         }}>Brand kits <span>{brandKits.length}</span></button>
+        <button type="button" aria-pressed={librarySection === 'assets'} onClick={() => setLibrarySection('assets')}>Assets <span>{assetItems.length}</span></button>
         <button type="button" aria-pressed={librarySection === 'cloud'} onClick={() => setLibrarySection('cloud')}>Cloud</button>
       </div>
       {onThemeChange && (
@@ -264,6 +313,9 @@ export function ProjectManagerDialog({
             <button className="button button-blue" type="submit" disabled={busy || !templateName.trim() || !activeProject}><Icon name="plus" size={14} /> Save template</button>
           </form>
           <input className="template-search" aria-label="Search templates" value={templateSearch} onChange={(event) => setTemplateSearch(event.currentTarget.value)} placeholder="Search templates" disabled={busy} />
+          <div className="project-file-actions">
+            <button className="button button-outline" type="button" disabled={busy} onClick={() => templateInputRef.current?.click()}><Icon name="upload" size={15} /> Import template</button>
+          </div>
           <section className="starter-template-section" aria-labelledby="starter-templates-heading">
             <div className="starter-template-heading">
               <h3 id="starter-templates-heading">Starter templates</h3>
@@ -300,6 +352,7 @@ export function ProjectManagerDialog({
                 </div>
                 <div className="project-row-actions">
                   <button className="text-action" type="button" disabled={busy} onClick={() => void onUseTemplate(template.id).then((ok) => { if (ok) onClose() })}>Use template</button>
+                  <button className="icon-button small-action" type="button" aria-label={`Export template ${template.name}`} title="Export template" disabled={busy} onClick={() => void onExportTemplate(template.id)}><Icon name="download" size={14} /></button>
                   <button className="icon-button small-action danger-action" type="button" aria-label={`Delete template ${template.name}`} title="Delete template" disabled={busy} onClick={() => void onDeleteTemplate(template.id)}><Icon name="trash" size={14} /></button>
                 </div>
               </article>
@@ -316,6 +369,9 @@ export function ProjectManagerDialog({
             <button className="button button-blue" type="submit" disabled={busy || !brandKitName.trim() || !activeProject}><Icon name="plus" size={14} /> Save current style</button>
           </form>
           <input className="template-search" aria-label="Search brand kits" value={brandKitSearch} onChange={(event) => setBrandKitSearch(event.currentTarget.value)} placeholder="Search brand kits" disabled={busy} />
+          <div className="project-file-actions">
+            <button className="button button-outline" type="button" disabled={busy} onClick={() => brandKitInputRef.current?.click()}><Icon name="upload" size={15} /> Import brand kit</button>
+          </div>
           <div className="template-list" aria-label="Saved brand kits">
             {visibleBrandKits.length === 0 ? (
               <p className="project-empty">{brandKits.length === 0 ? 'No saved brand kits.' : 'No brand kits match.'}</p>
@@ -334,12 +390,30 @@ export function ProjectManagerDialog({
                 </div>
                 <div className="project-row-actions">
                   <button className="text-action" type="button" disabled={busy} onClick={() => void onUseBrandKit(brandKit.id).then((ok) => { if (ok) onClose() })}>Apply</button>
+                  <button className="icon-button small-action" type="button" aria-label={`Export brand kit ${brandKit.name}`} title="Export brand kit" disabled={busy} onClick={() => void onExportBrandKit(brandKit.id)}><Icon name="download" size={14} /></button>
                   <button className="icon-button small-action danger-action" type="button" aria-label={`Delete brand kit ${brandKit.name}`} title="Delete brand kit" disabled={busy} onClick={() => void onDeleteBrandKit(brandKit.id)}><Icon name="trash" size={14} /></button>
                 </div>
               </article>
             ))}
           </div>
         </div>
+      ) : librarySection === 'assets' ? (
+        <section className="asset-library" aria-label="Local assets">
+          <div className="asset-library-header">
+            <input className="template-search" aria-label="Search assets" placeholder="Search assets" value={assetSearch} onChange={(event) => setAssetSearch(event.currentTarget.value)} />
+            <button className="button button-blue" type="button" disabled={busy} onClick={onBrowseAssetsUpload}><Icon name="plus" size={14} /> Add media</button>
+          </div>
+          <div className="asset-library-list">
+            {assetItems.filter((asset) => `${asset.name ?? ''} ${asset.kind} ${asset.id}`.toLowerCase().includes(assetSearch.trim().toLowerCase())).map((asset) => (
+              <AssetLibraryCard key={`${asset.projectId}:${asset.id}`} asset={asset} owner={projects.find((project) => project.id === asset.projectId)?.name ?? 'Local project'} onUse={async (item) => {
+                const ok = await onUseAsset?.(item) ?? false
+                if (ok) onClose()
+                return ok
+              }} />
+            ))}
+            {assetItems.length === 0 && <p className="project-empty">No saved media yet.</p>}
+          </div>
+        </section>
       ) : (
         <CloudPanel
           onImport={onCloudImport ?? (async () => undefined)}
@@ -356,6 +430,31 @@ export function ProjectManagerDialog({
         onChange={(event) => {
           const file = event.currentTarget.files?.[0]
           if (file) void onImportBundle(file).then((ok) => { if (ok) onClose() })
+          event.currentTarget.value = ''
+        }}
+      />
+
+      <input
+        ref={templateInputRef}
+        className="visually-hidden"
+        type="file"
+        accept=".screenwell,.launchstudio,application/json"
+        aria-label="Import a Screenwell template file"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0]
+          if (file) void onImportTemplate(file)
+          event.currentTarget.value = ''
+        }}
+      />
+      <input
+        ref={brandKitInputRef}
+        className="visually-hidden"
+        type="file"
+        accept=".screenwell-brandkit.json,.json,application/json"
+        aria-label="Import a Screenwell brand kit file"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0]
+          if (file) void onImportBrandKit(file)
           event.currentTarget.value = ''
         }}
       />

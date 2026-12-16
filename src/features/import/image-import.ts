@@ -5,7 +5,7 @@ export const MAX_IMAGE_PIXELS = 48_000_000
 const SUPPORTED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/apng', 'image/bmp', 'image/avif'])
 
 export type SupportedImageMimeType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif' | 'image/apng' | 'image/bmp' | 'image/avif'
-export type SupportedVideoMimeType = 'video/mp4' | 'video/webm'
+export type SupportedVideoMimeType = 'video/mp4' | 'video/webm' | 'video/quicktime' | 'video/x-m4v'
 export type SupportedAudioMimeType = 'audio/mpeg' | 'audio/wav' | 'audio/mp4' | 'audio/webm' | 'audio/ogg'
 export type SupportedMediaMimeType = SupportedImageMimeType | SupportedVideoMimeType
 export type LocalAssetKind = 'screenshot' | 'background' | 'logo'
@@ -41,6 +41,11 @@ export interface LocalVideoAsset {
 }
 
 export type LocalMediaAsset = LocalImageAsset | LocalVideoAsset
+
+/** Image URL for previews; video assets use their decoded first-frame poster. */
+export function mediaPreviewUrl(asset: LocalMediaAsset | undefined): string | undefined {
+  return asset?.kind === 'video' ? asset.image.src : asset?.url
+}
 
 export class ImageImportError extends Error {
   constructor(message: string) {
@@ -113,8 +118,10 @@ export async function decodeImageFile(file: File, kind: LocalAssetKind = 'screen
 }
 
 export function getVideoFileError(file: File): string | null {
-  if (file.type.toLowerCase() !== 'video/mp4' && file.type.toLowerCase() !== 'video/webm') {
-    return 'Choose an MP4 or WebM video.'
+  const mime = file.type.toLowerCase()
+  const extensionSupported = /\.(mp4|webm|mov|m4v)$/i.test(file.name)
+  if (!['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v'].includes(mime) && !extensionSupported) {
+    return 'Choose an MP4, WebM, MOV, or M4V video.'
   }
   if (file.size <= 0) return 'This video file is empty.'
   if (file.size > MAX_IMAGE_BYTES) return 'This video is larger than 25 MB. Choose a smaller file.'
@@ -177,7 +184,11 @@ export async function decodeVideoFile(file: File): Promise<LocalVideoAsset> {
   if (validationMessage) throw new VideoImportError(validationMessage)
   if (typeof document === 'undefined') throw new VideoImportError('Video import requires a browser document.')
 
-  const mime = file.type.toLowerCase() as SupportedVideoMimeType
+  const detectedMime = file.type.toLowerCase()
+  const extensionMime = /\.mov$/i.test(file.name) ? 'video/quicktime'
+    : /\.m4v$/i.test(file.name) ? 'video/x-m4v'
+      : /\.webm$/i.test(file.name) ? 'video/webm' : 'video/mp4'
+  const mime = (['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v'].includes(detectedMime) ? detectedMime : extensionMime) as SupportedVideoMimeType
   const url = URL.createObjectURL(file)
   const video = document.createElement('video')
   video.preload = 'auto'
@@ -214,7 +225,7 @@ export async function decodeVideoFile(file: File): Promise<LocalVideoAsset> {
       width,
       height,
       duration,
-      blob: file,
+      blob: file.type.toLowerCase() === mime ? file : new Blob([file], { type: mime }),
       url,
       image,
       video,
@@ -239,17 +250,18 @@ export async function restoreLocalVideoAsset(asset: {
   height: number
   blob: Blob
   createdAt: string
+  name?: string
 }): Promise<LocalVideoAsset> {
   if (asset.blob.size < 1 || asset.blob.size > MAX_IMAGE_BYTES) {
     throw new VideoImportError('A saved video is empty or exceeds the 25 MB local media limit.')
   }
-  const file = new File([asset.blob], 'Saved video', { type: asset.mime })
+  const file = new File([asset.blob], asset.name || 'Saved video', { type: asset.mime })
   const restored = await decodeVideoFile(file)
   if (restored.width !== asset.width || restored.height !== asset.height) {
     disposeLocalAsset(restored)
     throw new VideoImportError('A saved video does not match its stored dimensions.')
   }
-  return { ...restored, id: asset.id, name: 'Saved video', createdAt: asset.createdAt }
+  return { ...restored, id: asset.id, name: asset.name || 'Saved video', createdAt: asset.createdAt }
 }
 
 export function disposeLocalAsset(asset: LocalMediaAsset): void {
@@ -340,6 +352,7 @@ export async function restoreLocalImageAsset(asset: {
   height: number
   blob: Blob
   createdAt: string
+  name?: string
 }): Promise<LocalImageAsset> {
   if (asset.blob.size < 1 || asset.blob.size > MAX_IMAGE_BYTES) {
     throw new ImageImportError('A saved image is empty or exceeds the 25 MB local asset limit.')
@@ -362,7 +375,7 @@ export async function restoreLocalImageAsset(asset: {
 
     return {
       ...asset,
-      name: 'Saved image',
+      name: asset.name || 'Saved image',
       image,
       url,
       size: asset.blob.size,

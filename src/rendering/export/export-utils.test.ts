@@ -13,16 +13,16 @@ function canvasWithToBlob(encode: HTMLCanvasElement['toBlob']): HTMLCanvasElemen
 
 describe('static image export utilities', () => {
   it('accepts the exact maximum dimensions and pixel count', () => {
-    expect(MAX_EXPORT_DIMENSION).toBe(4000)
-    expect(MAX_EXPORT_PIXELS).toBe(16_000_000)
-    expect(() => validateOutputDimensions(4000, 4000)).not.toThrow()
+    expect(MAX_EXPORT_DIMENSION).toBe(6000)
+    expect(MAX_EXPORT_PIXELS).toBe(32_000_000)
+    expect(() => validateOutputDimensions(6000, 5000)).not.toThrow()
   })
 
   it('rejects non-integer, non-positive, over-side, and over-pixel output sizes', () => {
     expect(() => validateOutputDimensions(0, 100)).toThrow(RangeError)
     expect(() => validateOutputDimensions(10.5, 10)).toThrow(RangeError)
-    expect(() => validateOutputDimensions(4001, 1)).toThrow(/4000 pixels per side/)
-    expect(() => validateOutputDimensions(4000, 4001)).toThrow(/4000 pixels per side/)
+    expect(() => validateOutputDimensions(6001, 1)).toThrow(/6000 pixels per side/)
+    expect(() => validateOutputDimensions(6000, 6001)).toThrow(/6000 pixels per side/)
   })
 
   it('awaits asynchronous canvas encoding and rejects a null result', async () => {

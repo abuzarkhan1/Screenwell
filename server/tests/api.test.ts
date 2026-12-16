@@ -120,21 +120,56 @@ test('stores an asset and reads it back with its MIME type', async () => {
   assert.equal(missing.status, 404)
 })
 
-test('shares a saved project through a public link', async () => {
+test('shares a saved project through a revocable, time-limited public link', async () => {
   const project = { id: `proj_${randomUUID()}`, name: 'Share me', updatedAt: new Date().toISOString() }
   await call('/api/projects', {
     method: 'PUT',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
     body: JSON.stringify({ project }),
   })
+  const data = Buffer.from('shared image bytes').toString('base64')
+  await call(`/api/projects/${project.id}/assets`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'asset_share', mime: 'image/png', data }),
+  })
+  const invalid = await call(`/api/projects/${project.id}/shares`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ expiresInDays: 999 }),
+  })
+  assert.equal(invalid.status, 400)
+
   const share = await call(`/api/projects/${project.id}/shares`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${token}` },
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ expiresInDays: 7 }),
   })
   assert.equal(share.status, 201)
-  const shared = await call(`/api/shares/${String(share.body.token)}`)
+  assert.equal(share.body.scope, 'view')
+  assert.ok(Date.parse(String(share.body.expiresAt)) > Date.now())
+  const shareToken = String(share.body.token)
+
+  const shared = await call(`/api/shares/${shareToken}`)
   assert.equal(shared.status, 200)
   assert.deepEqual((shared.body.project as { id: string }).id, project.id)
+  const sharedAsset = await call(`/api/shares/${shareToken}/assets/asset_share`)
+  assert.equal(sharedAsset.status, 200)
+  assert.equal(sharedAsset.body.data, data)
+
+  const listed = await call('/api/shares', { headers: { authorization: `Bearer ${token}` } })
+  assert.equal(listed.status, 200)
+  assert.ok((listed.body.shares as { token: string }[]).some((item) => item.token === shareToken))
+
+  const revoked = await call(`/api/shares/${shareToken}`, {
+    method: 'DELETE',
+    headers: { authorization: `Bearer ${token}` },
+  })
+  assert.equal(revoked.status, 200)
+  const afterRevoke = await call(`/api/shares/${shareToken}`)
+  assert.equal(afterRevoke.status, 404)
+  const assetAfterRevoke = await call(`/api/shares/${shareToken}/assets/asset_share`)
+  assert.equal(assetAfterRevoke.status, 404)
 
   const unknown = await call('/api/shares/not-a-token')
   assert.equal(unknown.status, 404)
@@ -159,4 +194,20 @@ test('rotates refresh tokens and invalidates the used one', async () => {
     body: JSON.stringify({ refreshToken }),
   })
   assert.equal(reused.status, 401)
+})
+
+test('deletes the account and signs out every session', async () => {
+  const removed = await call('/api/me', {
+    method: 'DELETE',
+    headers: { authorization: `Bearer ${token}` },
+  })
+  assert.equal(removed.status, 200)
+  const me = await call('/api/me', { headers: { authorization: `Bearer ${token}` } })
+  assert.equal(me.status, 401)
+  const login = await call('/api/auth/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  })
+  assert.equal(login.status, 401)
 })

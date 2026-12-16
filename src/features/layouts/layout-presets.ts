@@ -15,6 +15,12 @@ export type LayoutPresetId =
   | 'tablet-phone'
   | 'phone-watch'
   | 'tablet-phone-watch'
+  | 'laptop-tablet-phone'
+  | 'laptop-tablet'
+  | 'laptop-phone'
+  | 'desktop-laptop-tablet-phone'
+  | 'desktop-laptop-tablet'
+  | 'desktop-laptop'
 
 export interface LayoutPreset {
   id: LayoutPresetId
@@ -31,6 +37,12 @@ export const LAYOUT_PRESETS: readonly LayoutPreset[] = [
   { id: 'browser-phone', name: 'Browser and phone', note: 'Browser and phone' },
   { id: 'phone-watch', name: 'Phone and watch', note: 'Phone and watch' },
   { id: 'tablet-phone-watch', name: 'Tablet, phone and watch', note: 'Three devices' },
+  { id: 'laptop-tablet-phone', name: 'Laptop, tablet and phone', note: 'Three devices' },
+  { id: 'laptop-tablet', name: 'Laptop and tablet', note: 'Two devices' },
+  { id: 'laptop-phone', name: 'Laptop and phone', note: 'Two devices' },
+  { id: 'desktop-laptop-tablet-phone', name: 'Desktop, laptop, tablet and phone', note: 'Four devices' },
+  { id: 'desktop-laptop-tablet', name: 'Desktop, laptop and tablet', note: 'Three devices' },
+  { id: 'desktop-laptop', name: 'Desktop and laptop', note: 'Two devices' },
   { id: 'phone-trio', name: 'Screen sequence', note: 'Three moments together' },
   { id: 'browser-offset', name: 'Window offset', note: 'A soft editorial shift' },
   { id: 'tablet-center', name: 'Tablet stage', note: 'A framed touch screen' },
@@ -90,6 +102,34 @@ const PLACEMENTS: Record<LayoutPresetId, readonly FramePlacement[]> = {
     { deviceId: 'generic-phone', x: 0.66, y: 0.5, maxWidth: 0.22, maxHeight: 0.6, rotation: 0, style: 'dark' },
     { deviceId: 'generic-watch', x: 0.84, y: 0.66, maxWidth: 0.12, maxHeight: 0.22, rotation: 0, style: 'outline' },
   ],
+  'laptop-tablet-phone': [
+    { deviceId: 'generic-laptop', x: 0.4, y: 0.5, maxWidth: 0.72, maxHeight: 0.76, rotation: 0, style: 'light' },
+    { deviceId: 'generic-tablet', x: 0.72, y: 0.54, maxWidth: 0.36, maxHeight: 0.6, rotation: 0, style: 'dark' },
+    { deviceId: 'generic-phone', x: 0.85, y: 0.6, maxWidth: 0.19, maxHeight: 0.52, rotation: 0, style: 'dark' },
+  ],
+  'laptop-tablet': [
+    { deviceId: 'generic-laptop', x: 0.42, y: 0.5, maxWidth: 0.76, maxHeight: 0.78, rotation: 0, style: 'light' },
+    { deviceId: 'generic-tablet', x: 0.78, y: 0.56, maxWidth: 0.38, maxHeight: 0.64, rotation: 0, style: 'dark' },
+  ],
+  'laptop-phone': [
+    { deviceId: 'generic-laptop', x: 0.44, y: 0.52, maxWidth: 0.8, maxHeight: 0.8, rotation: 0, style: 'light' },
+    { deviceId: 'generic-phone', x: 0.8, y: 0.58, maxWidth: 0.23, maxHeight: 0.62, rotation: 0, style: 'dark' },
+  ],
+  'desktop-laptop-tablet-phone': [
+    { deviceId: 'generic-desktop', x: 0.44, y: 0.46, maxWidth: 0.74, maxHeight: 0.78, rotation: 0, style: 'dark' },
+    { deviceId: 'generic-laptop', x: 0.28, y: 0.62, maxWidth: 0.48, maxHeight: 0.52, rotation: 0, style: 'light' },
+    { deviceId: 'generic-tablet', x: 0.72, y: 0.6, maxWidth: 0.28, maxHeight: 0.5, rotation: 0, style: 'dark' },
+    { deviceId: 'generic-phone', x: 0.86, y: 0.64, maxWidth: 0.16, maxHeight: 0.46, rotation: 0, style: 'light' },
+  ],
+  'desktop-laptop-tablet': [
+    { deviceId: 'generic-desktop', x: 0.48, y: 0.46, maxWidth: 0.78, maxHeight: 0.8, rotation: 0, style: 'dark' },
+    { deviceId: 'generic-laptop', x: 0.28, y: 0.62, maxWidth: 0.5, maxHeight: 0.54, rotation: 0, style: 'light' },
+    { deviceId: 'generic-tablet', x: 0.78, y: 0.6, maxWidth: 0.32, maxHeight: 0.54, rotation: 0, style: 'light' },
+  ],
+  'desktop-laptop': [
+    { deviceId: 'generic-desktop', x: 0.44, y: 0.48, maxWidth: 0.82, maxHeight: 0.82, rotation: 0, style: 'dark' },
+    { deviceId: 'generic-laptop', x: 0.74, y: 0.62, maxWidth: 0.54, maxHeight: 0.56, rotation: 0, style: 'light' },
+  ],
 }
 
 function getScreenAssetId(layer: ImageLayer | DeviceLayer): string {
@@ -134,6 +174,28 @@ function makeDeviceLayer(
       scaleY: scale,
       rotation: placement.rotation,
     },
+    shadow: { ...SHADOW },
+  }
+}
+
+export function makeEmptyDeviceLayer(deviceId: DeviceLayer['deviceId'], project: Project): DeviceLayer {
+  const device = DEVICE_REGISTRY[deviceId]
+  const scale = Math.min(
+    (project.canvas.width * 0.38) / device.width,
+    (project.canvas.height * 0.8) / device.height,
+    1.5,
+  )
+  return {
+    id: createId('layer'),
+    name: device.name,
+    type: 'device',
+    deviceId,
+    orientation: 'portrait',
+    style: 'light',
+    screen: { assetId: '', crop: { x: 0.5, y: 0.5, zoom: 1 } },
+    visible: true,
+    locked: false,
+    transform: { x: project.canvas.width / 2, y: project.canvas.height / 2, scaleX: scale, scaleY: scale, rotation: 0 },
     shadow: { ...SHADOW },
   }
 }
@@ -183,6 +245,9 @@ export function makeDeviceLayerFromImage(
     deviceId,
     orientation: source.type === 'device' && (device.category === 'phone' || device.category === 'tablet') ? source.orientation : 'portrait',
     style: source.type === 'device' ? source.style : 'light',
+    ...(source.type === 'device' && source.finish ? { finish: source.finish } : {}),
+    ...(device.category === 'watch' ? { watchBand: source.type === 'device' ? source.watchBand ?? 'sport' : 'sport' as const } : {}),
+    ...(source.type === 'device' && device.category === 'browser' && source.chrome ? { chrome: source.chrome } : {}),
     screen: {
       assetId,
       crop: source.type === 'device' ? source.screen.crop : { x: 0.5, y: 0.5, zoom: 1 },

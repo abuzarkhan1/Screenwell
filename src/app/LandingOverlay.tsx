@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { Icon } from "./Icon";
 
 const INTRO_STORAGE_KEY = "screenwell.intro-seen";
 const LEGACY_INTRO_STORAGE_KEY = "launch-studio.intro-seen";
@@ -28,8 +27,7 @@ interface LandingOverlayProps {
 }
 
 /**
- * First run: one sentence about what the studio makes, one action. Nothing is gated behind it and
- * it never repeats once dismissed (G001–G005).
+ * First run: a small sample rail, one action, and privacy access (G001–G005).
  */
 export function LandingOverlay({ onStart }: LandingOverlayProps) {
   const [closing, setClosing] = useState(false);
@@ -61,14 +59,21 @@ export function LandingOverlay({ onStart }: LandingOverlayProps) {
       <div className="landing-card">
         <div className="landing-brand">
           <span className="landing-logo" aria-hidden="true">
-            <Icon name="image" size={18} />
+            <i /><b /><em />
           </span>
           <span>Screenwell</span>
         </div>
-        <h1>Create Amazing Mockups</h1>
+        <h1>Create a mockup</h1>
+        <div className="landing-demos" aria-label="Examples">
+          <article className="landing-demo is-device"><span><i /><b /></span><strong>Device</strong></article>
+          <article className="landing-demo is-browser"><span><i /><b /><em /></span><strong>Browser</strong></article>
+          <article className="landing-demo is-type"><span>Aa</span><strong>Type</strong></article>
+          <article className="landing-demo is-scene"><span><i /><b /></span><strong>Scene</strong></article>
+        </div>
         <button ref={startRef} className="landing-start" type="button" onClick={start}>
-          Start Creating
+          Open studio
         </button>
+        <footer className="landing-footer"><a href="/privacy.html" target="_blank" rel="noreferrer">Privacy</a><span aria-hidden="true">·</span><a href="/terms.html" target="_blank" rel="noreferrer">Terms</a></footer>
       </div>
     </div>
   );

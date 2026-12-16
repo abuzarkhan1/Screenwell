@@ -1,6 +1,6 @@
 import { createId, type Project } from '../schemas/project'
 import { BrandKitSchema, toBrandKitSummary, type BrandKit, type BrandKitSummary } from '../schemas/brand-kit'
-import { exportProjectBundle, parseProjectBundle } from './bundle'
+import { exportProjectBundle, getProjectBundleFilename, parseProjectBundle } from './bundle'
 import { collectReferencedAssetIds, validateProject, validateProjectAssetInput, validateStoredProjectAsset } from './validation'
 import {
   MAX_BUNDLE_FILE_BYTES,
@@ -28,6 +28,8 @@ export interface ProjectRepository {
   listTemplates(): Promise<ProjectTemplateSummary[]>
   loadTemplate(templateId: string): Promise<{ template: ProjectTemplateSummary; project: Project; assets: ProjectAssetInput[] } | null>
   createProjectFromTemplate(templateId: string): Promise<Project>
+  exportTemplateBundle(templateId: string): Promise<{ blob: Blob; filename: string } | null>
+  importTemplateBundle(input: Blob | string): Promise<ProjectTemplateSummary>
   deleteTemplate(templateId: string): Promise<void>
   saveBrandKit(brandKit: unknown): Promise<BrandKitSummary>
   listBrandKits(): Promise<BrandKitSummary[]>
@@ -216,6 +218,26 @@ export class IndexedDbProjectRepository implements ProjectRepository {
       updatedAt: now,
     })
     return this.saveProject(project, loaded.assets)
+  }
+
+  async exportTemplateBundle(templateId: string): Promise<{ blob: Blob; filename: string } | null> {
+    const db = await this.openDatabase()
+    const transaction = db.transaction('templates', 'readonly')
+    const completed = transactionDone(transaction)
+    const request = transaction.objectStore('templates').get(templateId)
+    try {
+      const [stored] = await Promise.all([requestResult(request), completed])
+      if (stored === undefined) return null
+      const template = validateStoredProjectTemplate(stored)
+      return { blob: template.bundle, filename: getProjectBundleFilename({ name: template.name }) }
+    } catch (error) {
+      throw toPersistenceError(error, 'export the template')
+    }
+  }
+
+  async importTemplateBundle(input: Blob | string): Promise<ProjectTemplateSummary> {
+    const parsed = await parseProjectBundle(input)
+    return this.saveTemplate(parsed.project.name, parsed.project, parsed.assets)
   }
 
   async deleteTemplate(templateId: string): Promise<void> {

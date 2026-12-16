@@ -2,8 +2,8 @@ import type {
   AnimationClip,
   AnimationPhase,
   AnimationResponse,
-
   Project,
+  TextLayer,
   TextUnit,
 } from '../../schemas/project'
 
@@ -66,10 +66,37 @@ export const IDENTITY_CLIP_SAMPLE: ClipLayerSample = {
   blur: 0,
 }
 
+function effectiveClipDuration(clip: Pick<AnimationClip, 'duration' | 'speed'>): number {
+  const speed = Math.max(0.25, clip.speed ?? 1)
+  return Math.max(0.05, clip.duration / speed)
+}
+
+function expandClipsForLayer(clips: AnimationClip[], timelineEnd: number): AnimationClip[] {
+  const list = clips.map((clip) =>
+    clip.linkedToEnd
+      ? { ...clip, start: Math.max(0, timelineEnd - effectiveClipDuration(clip)) }
+      : clip,
+  )
+  if (!list.some((item) => item.phase === 'exit')) {
+    const mirrored = list.find((item) => item.phase === 'enter' && item.mirror)
+    if (mirrored) {
+      list.push({
+        ...mirrored,
+        id: `${mirrored.id}:mirror`,
+        phase: 'exit',
+        linkedToEnd: true,
+        start: Math.max(0, timelineEnd - effectiveClipDuration(mirrored)),
+      })
+    }
+  }
+  return list
+}
+
 function phaseWindow(clip: AnimationClip, time: number): { progress: number; active: boolean } {
-  const end = clip.start + clip.duration
+  const effectiveDuration = effectiveClipDuration(clip)
+  const end = clip.start + effectiveDuration
   if (time < clip.start || time > end) return { progress: 0, active: false }
-  const raw = clip.duration <= 0 ? 1 : (time - clip.start) / clip.duration
+  const raw = effectiveDuration <= 0 ? 1 : (time - clip.start) / effectiveDuration
   return { progress: Math.max(0, Math.min(1, raw)), active: true }
 }
 
@@ -113,6 +140,30 @@ export function sampleClipEffect(clip: AnimationClip, progress: number): ClipLay
         : { ...sample, opacity: eased, scale: 1.4 - 0.4 * eased }
     case 'blur-in':
       return { ...sample, opacity: leaving ? remaining : eased, blur: 18 * clip.amount * (leaving ? eased : remaining) }
+    case 'typewriter':
+      return { ...sample, opacity: leaving ? (progress < 0.95 ? 1 : 0) : (progress > 0.05 ? 1 : 0) }
+    case 'cascade':
+      return {
+        ...sample,
+        opacity: leaving ? remaining : eased,
+        offsetY: 28 * clip.amount * (leaving ? -eased : remaining),
+        scale: 0.9 + 0.1 * (leaving ? remaining : eased),
+      }
+    case 'scatter':
+      return {
+        ...sample,
+        opacity: leaving ? remaining : eased,
+        offsetX: 24 * clip.amount * (leaving ? eased : remaining) * (clip.start % 2 === 0 ? 1 : -1),
+        offsetY: -30 * clip.amount * (leaving ? eased : remaining),
+        rotation: 14 * clip.amount * (leaving ? eased : remaining),
+      }
+    case 'reveal':
+      return {
+        ...sample,
+        opacity: leaving ? remaining : eased,
+        offsetY: 22 * clip.amount * (leaving ? -eased : remaining),
+        blur: 6 * clip.amount * (leaving ? eased : remaining),
+      }
     case 'flip-in':
       return { ...sample, opacity: leaving ? remaining : eased, rotation: 90 * (leaving ? eased : remaining) }
     case 'rotate-in':
@@ -205,11 +256,12 @@ export function sampleProjectClips(project: Project, time: number): ClipTimeline
   const byLayer = new Map<string, AnimationClip[]>()
   for (const clip of clips) {
     const list = byLayer.get(clip.layerId) ?? []
-    list.push(clip.linkedToEnd ? { ...clip, start: Math.max(0, timelineEnd - clip.duration) } : clip)
+    list.push(clip)
     byLayer.set(clip.layerId, list)
   }
 
-  for (const [layerId, layerClips] of byLayer) {
+  for (const [layerId, rawClips] of byLayer) {
+    const layerClips = expandClipsForLayer(rawClips, timelineEnd)
     const restingOpacity = 1
     const merged: ClipLayerSample = { ...IDENTITY_CLIP_SAMPLE, opacity: restingOpacity }
     let anyActive = false
@@ -220,12 +272,13 @@ export function sampleProjectClips(project: Project, time: number): ClipTimeline
     for (const clip of layerClips) {
       const sample = sampleLayerClip(clip, time, { opacity: restingOpacity })
       if (!sample) continue
+      const duration = effectiveClipDuration(clip)
       if (clip.phase === 'enter') {
         if (time < clip.start) enterBeforeStart = true
         else enterSettled = true
       }
-      if (clip.phase === 'exit' && time >= clip.start + clip.duration) exited = true
-      if (time >= clip.start && time <= clip.start + clip.duration) anyActive = true
+      if (clip.phase === 'exit' && time >= clip.start + duration) exited = true
+      if (time >= clip.start && time <= clip.start + duration) anyActive = true
       merged.opacity *= sample.opacity
       merged.offsetX += sample.offsetX
       merged.offsetY += sample.offsetY
@@ -257,4 +310,92 @@ export function projectHasMotion(project: Project): boolean {
   if ((project.timeline?.clips ?? []).length > 0) return true
   if ((project.timeline?.tracks ?? []).some((track) => track.keyframes.length > 1)) return true
   return project.layers.some((layer) => layer.type === 'video')
+}
+
+export interface TextUnitSample {
+  text: string
+  lineIndex: number
+  isWhitespace: boolean
+  sample: ClipLayerSample
+}
+
+/**
+ * Splits a text layer into block/line/word/letter tokens and computes per-unit staggered clip poses
+ * (G119, G120). Returns null when the layer has no staggered sub-block clips so static and block
+ * text keeps its single-node path.
+ */
+export function sampleTextClipUnits(
+  project: Project,
+  layer: TextLayer,
+  time: number,
+): TextUnitSample[] | null {
+  const layerClips = clipsForLayer(project, layer.id)
+  const staggeredClip = layerClips.find((clip) => clip.textUnit !== 'block')
+  if (!staggeredClip) return null
+
+  const unit = staggeredClip.textUnit
+  const rawLines = layer.text.split('\n')
+  const tokens: { text: string; lineIndex: number; isWhitespace: boolean }[] = []
+
+  rawLines.forEach((line, lineIndex) => {
+    if (unit === 'line') {
+      tokens.push({ text: line, lineIndex, isWhitespace: line.trim().length === 0 })
+    } else if (unit === 'word') {
+      for (const part of line.split(/(\s+)/)) {
+        if (!part) continue
+        tokens.push({ text: part, lineIndex, isWhitespace: /^\s+$/.test(part) })
+      }
+    } else {
+      for (const ch of [...line]) {
+        tokens.push({ text: ch, lineIndex, isWhitespace: /\s/.test(ch) })
+      }
+    }
+  })
+
+  const activeTokens = tokens.filter((token) => !token.isWhitespace)
+  const total = Math.max(1, activeTokens.length)
+  const timelineEnd = project.timeline?.duration ?? 0
+  const expandedClips = expandClipsForLayer(layerClips, timelineEnd)
+
+  let animatedIndex = 0
+  return tokens.map((token) => {
+    if (token.isWhitespace) {
+      return { ...token, sample: { ...IDENTITY_CLIP_SAMPLE } }
+    }
+    const index = animatedIndex++
+    const ratio = total > 1 ? index / (total - 1) : 0
+    const merged: ClipLayerSample = { ...IDENTITY_CLIP_SAMPLE }
+    let enterBeforeStart = false
+    let enterSettled = false
+    let exited = false
+    let anyActive = false
+
+    for (const clip of expandedClips) {
+      const speed = Math.max(0.25, clip.speed ?? 1)
+      const effectiveDuration = Math.max(0.05, clip.duration / speed)
+      const staggerSpan = clip.textUnit === 'block' ? 0 : effectiveDuration * Math.min(0.8, clip.stagger)
+      const unitDuration = Math.max(0.05, effectiveDuration - staggerSpan)
+      const unitStart = clip.start + staggerSpan * ratio
+      const shiftedClip: AnimationClip = { ...clip, start: unitStart, duration: unitDuration, speed: 1 }
+      const sample = sampleLayerClip(shiftedClip, time, { opacity: 1 })
+      if (!sample) continue
+      if (clip.phase === 'enter') {
+        if (time < unitStart) enterBeforeStart = true
+        else enterSettled = true
+      }
+      if (clip.phase === 'exit' && time >= unitStart + unitDuration) exited = true
+      if (time >= unitStart && time <= unitStart + unitDuration) anyActive = true
+      merged.opacity *= sample.opacity
+      merged.offsetX += sample.offsetX
+      merged.offsetY += sample.offsetY
+      merged.scale *= sample.scale
+      merged.rotation += sample.rotation
+      merged.blur = Math.max(merged.blur, sample.blur)
+      merged.progress = sample.progress
+    }
+
+    if (enterBeforeStart && !enterSettled) merged.opacity = 0
+    if (exited && !anyActive) merged.opacity = 0
+    return { ...token, sample: merged }
+  })
 }

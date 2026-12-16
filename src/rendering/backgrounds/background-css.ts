@@ -13,7 +13,7 @@ export function backgroundToCss(background: CanvasBackground): string {
   if (background.type === 'solid') return background.color
   if (background.type === 'transparent') return 'transparent'
   if (background.type === 'linear') {
-    return `linear-gradient(${background.angle + 90}deg, ${sortedStops(background)})`
+    return `linear-gradient(${background.angle}deg, ${sortedStops(background)})`
   }
   if (background.type === 'radial') {
     return `radial-gradient(circle at ${Math.round(background.centerX * 100)}% ${Math.round(background.centerY * 100)}%, ${sortedStops(background)})`

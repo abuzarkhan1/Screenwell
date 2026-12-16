@@ -146,8 +146,8 @@ Device artwork original/generic ho. Branded device appearance ya logo ke rights 
 |---|---|---|
 | TXT-01 | Text layer | Editable content, bounded dimensions, font family/size/weight, color, line height, alignment, transform, history, persistence and static export. Current basic controls implemented; richer presets remain open. |
 | TXT-02 | Text/layout presets | Original reusable typography and layout presets; third-party brand style names copy na hon. |
-| SHP-01 | Shapes and annotations | Rectangle, ellipse, line and arrow render/edit/transform/history/persistence/export. Basic shape kinds implemented; callouts/annotations remain open. |
-| EFX-01 | Visual effects and textures | Non-destructive grain, vignette, blur, color adjustments and licensed/original texture presets affect preview and export. Not yet implemented. |
+| SHP-01 | Shapes and annotations | Rectangle, ellipse, line, arrow and callout shapes render, edit, transform, persist, undo/redo and export. |
+| EFX-01 | Visual effects and textures | Non-destructive grain, vignette, blur, brightness/contrast/saturation adjustments and original procedural texture presets affect preview and export. |
 
 Shots editor ke text/typography options ko verified fact na maana jaye; yeh Screenwell ke apne feature requirements hain. Current text layer is a functional basic implementation; reusable typography presets remain open.
 
@@ -178,8 +178,8 @@ App Store dimension presets ko “submission-ready” ya Apple-approved output n
 | Feature | Required behavior / gate |
 |---|---|
 | Batch generation | Ek layout/preset ko multiple screenshots par apply karna; per-item errors and bounded-memory ZIP output. Full-product target, not excluded. |
-| Brand preset and reusable assets | Colors, local font choices, logo placement, templates/assets ko save, reuse and portably import/export karna. |
-| URL/current-tab capture | Permission-scoped browser-extension/local workflow; validate demand and supported pages before release. |
+| Brand preset and reusable assets | Colors, local font choices, logo placement, templates/assets ko save, reuse and portably import/export karna (brand-kit and template bundles implemented). |
+| URL/current-tab capture | Permission-scoped browser-extension prototype implemented in `extension/` (`activeTab` on click) with supported pages documented; release demand validation remains external. |
 | Server-side capture | Separate SSRF threat model, privacy disclosure, cost limits and security review required; not a substitute for local capture. |
 
 ### 7.9 Video, animation aur 3D — full-product renderer milestones
@@ -187,7 +187,7 @@ App Store dimension presets ko “submission-ready” ya Apple-approved output n
 - Implement video import, a seek-safe timeline/keyframe engine, transitions, zoom/tilt/parallax and a real supported video export path.
 - Browser codec support, memory, output container and performance prototype/decoder tests are mandatory engineering gates—not feature exclusions.
 - WebCodecs akela MP4 file/container solution nahi; muxing and browser support ka decision alag hoga.
-- Add true 3D through a separate Three.js renderer with original/licensed models, usable 2D fallback, resource cleanup and export parity.
+- True 3D is implemented through a separate Three.js adapter with original procedural meshes, 2D fallback, context-loss disposal and export parity (Chrome-verified; WebKit verification is part of the open cross-browser matrix).
 
 ---
 
@@ -195,7 +195,7 @@ App Store dimension presets ko “submission-ready” ya Apple-approved output n
 
 | Rule | Decision |
 |---|---|
-| Payment/billing | Full product target includes subscriptions and server-enforced entitlements; provider, product policy, secrets and legal requirements are not yet configured. |
+| Payment/billing | Product decision (G169): Screenwell is free. Billing code and tables were removed (`002_free.sql`); the local editor never requires payment. |
 | Local editor access | Local-only editing remains usable without a paid account or cloud connection. |
 | Watermark | No default watermark in local exports; any future account feature must use explicit user branding settings. |
 | Accounts | Full product target includes accounts for cloud sync/collaboration; accounts are not required for local mode. |
@@ -284,7 +284,7 @@ This section is the current product scope. It describes real application behavio
 | Export | High-resolution PNG/JPEG/WebP and capability-verified video formats; progress, cancellation, size guardrails, alpha behavior and batch failures. | Browser-format tests, decoded export assertions and bounded-memory performance tests. |
 | Projects and assets | Versioned local/cloud projects, reusable templates/brand presets/assets, migrations, portable bundles and conflict-safe sync. | Legacy bundle migration, reload, sync-conflict and asset-reference tests. |
 | Accounts and collaboration | Secure authenticated accounts, workspace roles, revocable view/edit links, server-side authorization and explicit consent for cloud assets. | API integration tests with multiple identities and denial cases; deletion/revocation verified. |
-| Billing | Provider checkout/portal and verified webhooks drive server-enforced entitlements; local-only editor remains available if billing is unavailable. | Provider sandbox event tests; production enablement additionally requires real provider credentials and owner approval. |
+| Billing | Removed by product decision (G169): every account and local feature is free; no subscription gating. | `server/migrations/002_free.sql`; no billing UI or routes. |
 | Operations | Isolated database migrations/backups, object-storage retention, observability and security controls. | Docker/service connectivity, CRUD, restart persistence, restore and deployment health checks. |
 
-**Current status:** The local static editor is the existing baseline. 3D, timeline/video, cloud accounts, collaboration, billing, legal review and full product acceptance are not yet verified. See the implementation plan for execution order and `artifacts/MORNING_REPORT.md` for session evidence.
+**Current status (15 December 2026):** Local static editor, motion/video (WebM/MP4 capability-gated/GIF), Three.js 3D devices, templates, brand kits, batch export, schema migration hook, and optional cloud accounts/sync/expiring revocable share links are implemented; billing is removed by product decision (free). The 181-finding Shots.so parity register is 180 resolved / 1 partial (G166 needs a real Google client ID). Remaining: verification/audit gates (visual baselines, cross-browser including WebKit, accessibility, performance/memory stress), formal legal/trademark review, user validation/beta, multi-user collaboration, object storage and the optional current-tab capture extension. See `artifacts/REMAINING_WORK.md` and `docs/superpowers/plans/2026-12-11-full-product.md`.

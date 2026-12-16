@@ -6,11 +6,16 @@ import { ImportPanel } from "../features/import/ImportPanel";
 import { SetupPanel } from "../features/import/SetupPanel";
 import { StageRail } from "../features/stage/StageRail";
 import {
+  captureDataUrlToFile,
+  isExtensionCaptureMessage,
+} from "../features/import/extension-capture";
+import {
   decodeAudioFile,
   decodeImageFile,
   decodeVideoFile,
   disposeLocalAsset,
   ImageImportError,
+  mediaPreviewUrl,
   restoreLocalImageAsset,
   seekVideoFrame,
   VideoImportError,
@@ -23,14 +28,18 @@ import {
   type ExportVideoRequest,
 } from "../features/export/ExportDialog";
 import {
+  makeEmptyDeviceLayer,
   makeDeviceLayerFromImage,
   type LayoutPresetId,
 } from "../features/layouts/layout-presets";
-import { applyStarterTemplate } from "../features/layouts/starter-templates";
+import {
+  applyStarterTemplate,
+  STARTER_TEMPLATES,
+  type StarterTemplate,
+} from "../features/layouts/starter-templates";
 import { ProjectManagerDialog } from "../features/projects/ProjectManagerDialog";
 import { SettingsDialog } from "../features/settings/SettingsDialog";
 import { MotionTimeline } from "../features/timeline/MotionTimeline";
-import { TimelineTransport } from "../features/timeline/TimelineTransport";
 import {
   localProjectRepository,
   restoreProjectAssets,
@@ -41,18 +50,26 @@ import {
   getProjectBundleFilename,
 } from "../persistence/bundle";
 import { PersistenceError, type ProjectAssetInput } from "../persistence/types";
+import {
+  exportBrandKitBundle,
+  getBrandKitFilename,
+  parseBrandKitBundle,
+} from "../persistence/brand-kit-bundle";
+import { readSharedProject } from "../cloud/api";
 import { exportStaticImage } from "../rendering/export/static-image-export";
 import { exportTimelineVideo } from "../rendering/export/video-export";
 import {
+  describeBatchResult,
   exportBatchImageZip,
   getBatchImageSources,
 } from "../rendering/export/batch-export";
 import { suggestPaletteFromImage } from "../rendering/backgrounds/palette";
-import type { DeviceId } from "../rendering/devices";
+import { DEVICE_REGISTRY, type DeviceId } from "../rendering/devices";
 import {
   getInitialImageTransform,
   updateCanvasSize,
   updateLayerTransform,
+  videoSeekTime,
 } from "../rendering/scene/geometry";
 import {
   createEmptyProject,
@@ -65,8 +82,10 @@ import {
   type Layer,
   type Project,
   type ShapeLayer,
+  type TextLayer,
   type VideoLayer,
 } from "../schemas/project";
+import { ensureFonts } from "../rendering/fonts/font-library";
 import {
   BrandKitSchema,
   type BrandKit,
@@ -84,13 +103,20 @@ import {
 import { useProjectStore } from "../state/project-store";
 import { Icon } from "./Icon";
 import { FloatingMenu } from "./FloatingMenu";
+import { TextToolbar } from "../features/editor/TextToolbar";
+import { SlidePanel } from "../features/import/SlidePanel";
 import {
   applyThemePreference,
   readThemePreference,
   resolveTheme,
   type ThemePreference,
 } from "./theme";
-import { activeTransientMenu, closeTransientMenus } from "./transient-menu";
+import {
+  activeTransientMenu,
+  closeTransientMenus,
+  useEscapeOwnership,
+  useTransientMenu,
+} from "./transient-menu";
 import { NotificationHost, notify } from "./notifications";
 import { hasSeenIntro, LandingOverlay } from "./LandingOverlay";
 import { applyLayoutScene } from "../features/layouts/layout-scenes";
@@ -114,7 +140,7 @@ const SHORTCUT_ROWS = [
   { keys: "S", label: "Slide tool" },
   { keys: "M", label: "Mockup tool" },
   { keys: "T", label: "Text tool" },
-  { keys: "A", label: "Animate audio" },
+  { keys: "A", label: "Open animation" },
   { keys: "N", label: "New shot" },
   { keys: "⌘P", label: "Preview artboard" },
   { keys: "⇧P", label: "Performance mode" },
@@ -131,35 +157,115 @@ const TEXT_PRESETS = [
     id: "display",
     label: "Display",
     factor: 0.06,
-    fontWeight: "bold" as const,
+    fontFamily: "Inter Variable" as const,
+    fontWeight: 700,
+    fontStyle: "normal" as const,
     lineHeight: 1.05,
+    color: "#111827",
     preview: 20,
+  },
+  {
+    id: "editorial",
+    label: "Editorial",
+    factor: 0.055,
+    fontFamily: "Instrument Serif" as const,
+    fontWeight: 400,
+    fontStyle: "italic" as const,
+    lineHeight: 1.08,
+    color: "#1f2937",
+    preview: 20,
+  },
+  {
+    id: "headline",
+    label: "Headline",
+    factor: 0.05,
+    fontFamily: "Anton" as const,
+    fontWeight: 400,
+    fontStyle: "normal" as const,
+    lineHeight: 1.02,
+    color: "#0f172a",
+    preview: 18,
   },
   {
     id: "title",
     label: "Title",
     factor: 0.04,
-    fontWeight: "bold" as const,
-    lineHeight: 1.1,
+    fontFamily: "Geist Variable" as const,
+    fontWeight: 600,
+    fontStyle: "normal" as const,
+    lineHeight: 1.12,
+    color: "#17252c",
     preview: 17,
   },
   {
-    id: "body",
-    label: "Body",
-    factor: 0.023,
-    fontWeight: "normal" as const,
-    lineHeight: 1.35,
+    id: "modern-sans",
+    label: "Geometric",
+    factor: 0.038,
+    fontFamily: "DM Sans Variable" as const,
+    fontWeight: 600,
+    fontStyle: "normal" as const,
+    lineHeight: 1.15,
+    color: "#111827",
+    preview: 16,
+  },
+  {
+    id: "kicker",
+    label: "Mono Label",
+    factor: 0.022,
+    fontFamily: "JetBrains Mono Variable" as const,
+    fontWeight: 500,
+    fontStyle: "normal" as const,
+    lineHeight: 1.25,
+    color: "#334155",
     preview: 13,
+  },
+  {
+    id: "quote",
+    label: "Serif Quote",
+    factor: 0.036,
+    fontFamily: "Fraunces Variable" as const,
+    fontWeight: 500,
+    fontStyle: "italic" as const,
+    lineHeight: 1.2,
+    color: "#1e293b",
+    preview: 15,
+  },
+  {
+    id: "poster",
+    label: "Extended",
+    factor: 0.044,
+    fontFamily: "Syne Variable" as const,
+    fontWeight: 700,
+    fontStyle: "normal" as const,
+    lineHeight: 1.08,
+    color: "#0f172a",
+    preview: 16,
+  },
+  {
+    id: "note",
+    label: "Script",
+    factor: 0.034,
+    fontFamily: "Caveat Variable" as const,
+    fontWeight: 600,
+    fontStyle: "normal" as const,
+    lineHeight: 1.25,
+    color: "#334155",
+    preview: 16,
   },
   {
     id: "caption",
     label: "Caption",
-    factor: 0.015,
-    fontWeight: "normal" as const,
+    factor: 0.018,
+    fontFamily: "Archivo Variable" as const,
+    fontWeight: 500,
+    fontStyle: "normal" as const,
     lineHeight: 1.4,
-    preview: 11,
+    color: "#475569",
+    preview: 12,
   },
 ] as const;
+
+const TEXT_PRESET_PAGE_SIZE = 4;
 
 function layerNameFromFile(name: string, index: number): string {
   const cleanName = name.replace(/\.[^.]+$/, "").trim();
@@ -280,6 +386,7 @@ export default function App() {
     type: "screenshot",
   });
   const [projectDialogOpen, setProjectDialogOpen] = useState(false);
+  const [projectInitialSection, setProjectInitialSection] = useState<"projects" | "templates" | "brand-kits" | "assets" | "cloud">("projects");
   const [projectOperationBusy, setProjectOperationBusy] = useState(false);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
@@ -287,9 +394,10 @@ export default function App() {
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [exportThumbnail, setExportThumbnail] = useState<string | null>(null);
+  const [navigatorPreviewUrl, setNavigatorPreviewUrl] = useState<string | null>(null);
   const [audioElement, setAudioElement] = useState<HTMLAudioElement | null>(null);
-  const zoomTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const tiltTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const previewTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const wasPreviewRef = useRef(false);
   const timelineTime = useEditorStore((state) => state.timelineTime);
   const timelinePlaying = useEditorStore((state) => state.timelinePlaying);
   const audioAssetRef = useRef<ProjectAssetInput | null>(null);
@@ -303,13 +411,13 @@ export default function App() {
   const [paletteBusy, setPaletteBusy] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [sceneGroup, setSceneGroup] = useState<Konva.Group | null>(null);
-  const [activeTab, setActiveTab] = useState<"slide" | "mockup" | "text" | "audio">(
-    "mockup",
-  );
+  const [activeTab, setActiveTab] = useState<"slide" | "mockup" | "text">("mockup");
   const [activeLayout, setActiveLayout] = useState<LayoutPresetId | null>(null);
-  const [aspectMenuOpen, setAspectMenuOpen] = useState(false);
-  const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
-  const [tiltMenuOpen, setTiltMenuOpen] = useState(false);
+  const aspectMenu = useTransientMenu("aspect");
+  const zoomMenu = useTransientMenu("zoom");
+  const tiltMenu = useTransientMenu("tilt");
+  const shortcutsMenu = useTransientMenu("shortcuts");
+  const workspaceMore = useTransientMenu("workspace-more");
   const [panelSheetOpen, setPanelSheetOpen] = useState(false);
   const [roomy, setRoomy] = useState(false);
   const [roomHintDismissed, setRoomHintDismissed] = useState(false);
@@ -328,6 +436,18 @@ export default function App() {
     }
   });
   const [previewMode, setPreviewMode] = useState(false);
+  const [textPresetPage, setTextPresetPage] = useState(0);
+  const slideChooserMenu = useTransientMenu("add-slide");
+  const requestExportDialog = () => {
+    if (activeTransientMenu()) {
+      closeTransientMenus();
+      return;
+    }
+    setExportError(null);
+    setExportNotice(null);
+    setExportProgress(null);
+    setExportDialogOpen(true);
+  };
   // Screenshots land inside a device by default, like the reference; the inspector can switch it.
   const [defaultDevice, setDefaultDevice] = useState<DeviceId | "none">(() => {
     try {
@@ -342,7 +462,6 @@ export default function App() {
       return "generic-browser";
     }
   });
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [aspectWidth, setAspectWidth] = useState(String(project.canvas.width));
   const [aspectHeight, setAspectHeight] = useState(
@@ -412,6 +531,32 @@ export default function App() {
     setSaveState("saved");
     setImportError(null);
   };
+
+  const sharedImportRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isReady) return;
+    const token = new URLSearchParams(window.location.search).get("share");
+    if (!token || sharedImportRef.current === token) return;
+    sharedImportRef.current = token;
+    void (async () => {
+      try {
+        const shared = await readSharedProject(token);
+        const now = new Date().toISOString();
+        const copy: Project = {
+          ...shared.project,
+          id: createId("project"),
+          name: `${shared.project.name} (shared)`.slice(0, 80),
+          createdAt: now,
+          updatedAt: now,
+        };
+        await localProjectRepository.saveProject(copy, shared.assets);
+        await activateSavedProject(copy);
+        window.history.replaceState({}, "", window.location.pathname);
+      } catch (error) {
+        setImportError(errorMessage(error, "That share link could not be opened."));
+      }
+    })();
+  }, [activateSavedProject, isReady]);
 
   useEffect(() => {
     let cancelled = false;
@@ -518,7 +663,7 @@ export default function App() {
     async (files: File[], intent: ImportIntent = { type: "screenshot" }) => {
       const mediaFiles = files.filter(
         (file) =>
-          file.type.startsWith("image/") || file.type.startsWith("video/"),
+          file.type.startsWith("image/") || file.type.startsWith("video/") || /\.(mp4|webm|mov|m4v)$/i.test(file.name),
       );
       const filesToProcess = mediaFiles.length > 0 ? mediaFiles : files;
       const requestedFiles =
@@ -527,12 +672,13 @@ export default function App() {
           : filesToProcess.slice(0, 1);
       setIsImporting(true);
       setImportError(null);
+      let importedAny = false;
 
       for (const file of requestedFiles) {
         let asset: LocalMediaAsset | null = null;
         let assetStored = false;
         try {
-          asset = file.type.startsWith("video/")
+          asset = file.type.startsWith("video/") || /\.(mp4|webm|mov|m4v)$/i.test(file.name)
             ? await decodeVideoFile(file)
             : await decodeImageFile(
                 file,
@@ -570,16 +716,16 @@ export default function App() {
                 asset.height,
               ),
               shadow: {
-                blur: 22,
+                blur: 34,
                 offsetX: 0,
-                offsetY: 14,
-                opacity: 0.16,
-                color: "#273b45",
+                offsetY: 16,
+                opacity: 0.24,
+                color: "#0f172a",
               },
             };
             const clipTimelineDuration = Math.max(
               0.25,
-              Math.min(60, asset.duration),
+              Math.min(600, asset.duration),
             );
             const timeline = current.timeline
               ? {
@@ -604,6 +750,7 @@ export default function App() {
               layers: [...current.layers, layer],
             });
             selectLayer(layer.id);
+            setTimelineOpen(true);
           } else if (intent.type === "screenshot" || intent.type === "logo") {
             if (current.layers.length >= 100)
               throw new ImageImportError(
@@ -625,13 +772,13 @@ export default function App() {
                 asset.width,
                 asset.height,
               ),
-              radius: 0,
+              radius: 20,
               shadow: {
-                blur: 22,
+                blur: 34,
                 offsetX: 0,
-                offsetY: 14,
-                opacity: 0.16,
-                color: "#273b45",
+                offsetY: 16,
+                opacity: 0.24,
+                color: "#0f172a",
               },
             };
             addAsset(asset);
@@ -650,6 +797,17 @@ export default function App() {
               layers: [...current.layers, placed],
             });
             selectLayer(placed.id);
+            setPaletteBusy(true);
+            void suggestPaletteFromImage(asset.image)
+              .then((colors) => {
+                const latest = useProjectStore.getState().project.layers.find((layer) => layer.id === placed.id);
+                const latestAssetId = latest?.type === "device" ? latest.screen.assetId : latest?.type === "image" ? latest.assetId : null;
+                if (latestAssetId !== asset?.id || colors.length === 0) return;
+                setPaletteColors(colors);
+                setPaletteSource({ layerId: placed.id, assetId: asset.id });
+              })
+              .catch(() => undefined)
+              .finally(() => setPaletteBusy(false));
           } else if (intent.type === "background") {
             addAsset(asset);
             assetStored = true;
@@ -686,17 +844,17 @@ export default function App() {
             });
             selectLayer(targetLayer.id);
           }
+          importedAny = true;
         } catch (error) {
           if (asset && !assetStored) disposeLocalAsset(asset);
           if (asset && assetStored)
             useEditorStore.getState().removeAsset(asset.id);
-          setImportError(
-            errorMessage(error, "That image could not be imported."),
-          );
+          notify(errorMessage(error, "Could not import file.").slice(0, 96), "error");
         }
       }
 
       setIsImporting(false);
+      return importedAny;
     },
     [addAsset, defaultDevice, selectLayer],
   );
@@ -707,6 +865,13 @@ export default function App() {
       setImportError("This project has reached the 100-layer limit.");
       return;
     }
+    const selectedId = useEditorStore.getState().selectedLayerId;
+    const artwork = current.layers.find((item) => item.id === selectedId && (item.type === "image" || item.type === "device"))
+      ?? current.layers.find((item) => item.type === "image" || item.type === "device");
+    const landscape = current.canvas.width >= current.canvas.height;
+    const textX = landscape ? current.canvas.width * 0.71 : current.canvas.width / 2;
+    const textY = landscape ? current.canvas.height / 2 : current.canvas.height * 0.23;
+    const textWidth = Math.min(900, Math.round(current.canvas.width * (landscape ? 0.42 : 0.84)));
     const layer: Layer = {
       id: createId("layer"),
       name: "Headline",
@@ -714,29 +879,48 @@ export default function App() {
       visible: true,
       locked: false,
       transform: {
-        x: current.canvas.width / 2,
-        y: current.canvas.height / 2,
+        x: textX,
+        y: textY,
         scaleX: 1,
         scaleY: 1,
         rotation: 0,
       },
       text: "Your headline",
-      width: Math.min(900, Math.round(current.canvas.width * 0.76)),
+      width: textWidth,
       height: Math.min(240, Math.round(current.canvas.height * 0.34)),
       fontFamily: "Inter Variable",
       fontSize: Math.max(
         24,
-        Math.min(96, Math.round(current.canvas.width * 0.07)),
+        Math.min(96, Math.round(current.canvas.width * (landscape ? 0.058 : 0.07))),
       ),
       fontWeight: "bold",
       lineHeight: 1.15,
-      align: "center",
+      align: landscape ? "left" : "center",
       color: "#17252c",
     };
+    const layers = current.layers.map((item) => {
+      if (!artwork || item.id !== artwork.id || item.locked || (item.type !== "image" && item.type !== "device")) return item;
+      const scale = landscape ? 0.78 : 0.72;
+      const device = item.type === "device" ? DEVICE_REGISTRY[item.deviceId] : null;
+      const width = device?.width ?? (item.type === "image" ? (assets[item.assetId]?.width ?? current.canvas.width * item.transform.scaleX) : 0);
+      const fittedScale = landscape && width * item.transform.scaleX * scale > current.canvas.width * 0.48
+        ? (current.canvas.width * 0.48) / Math.max(1, width * item.transform.scaleX)
+        : scale;
+      return {
+        ...item,
+        transform: {
+          ...item.transform,
+          x: current.canvas.width * (landscape ? 0.28 : 0.5),
+          y: current.canvas.height * (landscape ? 0.5 : 0.69),
+          scaleX: item.transform.scaleX * fittedScale,
+          scaleY: item.transform.scaleY * fittedScale,
+        },
+      };
+    });
     commitProject({
       ...current,
       updatedAt: new Date().toISOString(),
-      layers: [...current.layers, layer],
+      layers: [...layers, layer],
     });
     selectLayer(layer.id);
     setImportError(null);
@@ -761,9 +945,12 @@ export default function App() {
         layer.id === target.id && layer.type === "text"
           ? {
               ...layer,
+              fontFamily: preset.fontFamily,
               fontSize,
               fontWeight: preset.fontWeight,
+              fontStyle: preset.fontStyle,
               lineHeight: preset.lineHeight,
+              color: preset.color,
             }
           : layer,
       ),
@@ -782,6 +969,7 @@ export default function App() {
       ellipse: "Ellipse",
       line: "Line",
       arrow: "Arrow",
+      callout: "Callout",
     }[kind];
     const layer: Layer = {
       id: createId("layer"),
@@ -874,11 +1062,14 @@ export default function App() {
       await importFiles([pendingFile], { type: "screenshot" });
       selectedId = useEditorStore.getState().selectedLayerId;
     }
+    let current = useProjectStore.getState().project;
     if (!selectedId) {
-      openImagePicker({ type: "screenshot" });
-      return;
+      const blank = makeEmptyDeviceLayer("generic-phone", current);
+      current = { ...current, updatedAt: new Date().toISOString(), layers: [...current.layers, blank] };
+      commitProject(current);
+      selectedId = blank.id;
+      selectLayer(selectedId);
     }
-    const current = useProjectStore.getState().project;
     const sourceIndex = current.layers.findIndex(
       (layer) => layer.id === selectedId,
     );
@@ -926,6 +1117,21 @@ export default function App() {
   const openImagePicker = (intent: ImportIntent) => {
     setImportIntent(intent);
     fileInputRef.current?.click();
+  };
+
+  const importBackgroundUrl = async (rawUrl: string) => {
+    try {
+      const url = new URL(rawUrl);
+      if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("Use an HTTP or HTTPS image URL.");
+      const response = await fetch(url.toString(), { credentials: "omit", mode: "cors" });
+      if (!response.ok) throw new Error("That image could not be reached.");
+      const blob = await response.blob();
+      if (!blob.type.startsWith("image/")) throw new Error("That URL did not return an image.");
+      const name = decodeURIComponent(url.pathname.split("/").pop() || "background-image").slice(0, 100);
+      await importFiles([new File([blob], name, { type: blob.type })], { type: "background" });
+    } catch (error) {
+      notify(errorMessage(error, "Could not load image URL.").slice(0, 96), "error");
+    }
   };
 
   const extractPalette = async () => {
@@ -1086,7 +1292,7 @@ export default function App() {
     });
   };
 
-  const addSlide = () =>
+  const addSlide = (mode: "duplicate" | "blank" | "mockup" | "text" | StarterTemplate = "duplicate") =>
     runProjectOperation(async () => {
       await saveCurrentProject();
       const current = useProjectStore.getState().project;
@@ -1094,14 +1300,93 @@ export default function App() {
       if (!current.deckId) {
         await enqueueSave({ ...current, deckId }, []);
       }
-      const copy = await localProjectRepository.duplicateProject(current.id);
       const nextOrders = deckSlides.length + 1;
+      let baseSlide: Project;
+      if (mode === "duplicate") {
+        baseSlide = await localProjectRepository.duplicateProject(current.id);
+      } else {
+        baseSlide = createEmptyProject();
+        if (mode === "text") {
+          baseSlide = {
+            ...baseSlide,
+            layers: [
+              {
+                id: createId("layer"),
+                name: "Headline",
+                type: "text",
+                text: "Your headline",
+                fontFamily: "Inter Variable",
+                fontSize: 64,
+                fontWeight: "bold",
+                fontStyle: "normal",
+                lineHeight: 1.1,
+                letterSpacing: 0,
+                color: "#111827",
+                align: "center",
+                width: Math.round(baseSlide.canvas.width * 0.72),
+                height: 180,
+                visible: true,
+                locked: false,
+                transform: {
+                  x: baseSlide.canvas.width / 2,
+                  y: baseSlide.canvas.height / 2,
+                  scaleX: 1,
+                  scaleY: 1,
+                  rotation: 0,
+                },
+              },
+            ],
+          };
+        } else if (typeof mode === "object") {
+          const tplDeviceId =
+            mode.preview === "browser" || mode.preview === "browser-offset"
+              ? "generic-browser"
+              : mode.preview === "tablet"
+                ? "generic-tablet"
+                : mode.preview === "laptop"
+                  ? "generic-laptop"
+                  : "generic-phone";
+          baseSlide = {
+            ...baseSlide,
+            name: mode.name,
+            canvas: { ...baseSlide.canvas, background: mode.background },
+            effects: { ...mode.effects },
+            layers: [
+              {
+                id: createId("layer"),
+                name: mode.name,
+                type: "device",
+                deviceId: tplDeviceId,
+                orientation: "portrait",
+                style: mode.frameStyle,
+                screen: { assetId: "", crop: { x: 0.5, y: 0.5, zoom: 1 } },
+                visible: true,
+                locked: false,
+                transform: {
+                  x: baseSlide.canvas.width / 2,
+                  y: baseSlide.canvas.height / 2,
+                  scaleX: 0.68,
+                  scaleY: 0.68,
+                  rotation: 0,
+                },
+                shadow: { ...mode.shadow },
+              },
+            ],
+          };
+        }
+      }
       const slide = await localProjectRepository.saveProject({
-        ...copy,
+        ...baseSlide,
         deckId,
         name: `${current.name.replace(/\s+\d+$/, "")} ${nextOrders}`.slice(0, 80),
       });
       await activateSavedProject(slide);
+      if (mode === "mockup") {
+        setActiveTab("mockup");
+        openImagePicker({ type: "screenshot" });
+      } else if (mode === "text") {
+        setActiveTab("text");
+      }
     });
 
   const duplicateProject = (projectId: string) =>
@@ -1190,6 +1475,19 @@ export default function App() {
         );
       commitProject(application.project);
       selectLayer(application.selectedLayerId);
+    });
+
+  const exportTemplate = (templateId: string) =>
+    runProjectOperation(async () => {
+      const exported = await localProjectRepository.exportTemplateBundle(templateId);
+      if (!exported) throw new Error("That template could not be found.");
+      downloadBlob(exported.blob, exported.filename);
+    });
+
+  const importTemplate = (file: File) =>
+    runProjectOperation(async () => {
+      await localProjectRepository.importTemplateBundle(file);
+      await refreshTemplateList();
     });
 
   const deleteTemplate = (templateId: string) =>
@@ -1451,6 +1749,24 @@ export default function App() {
       await refreshBrandKitList();
     });
 
+  const exportBrandKit = (brandKitId: string) =>
+    runProjectOperation(async () => {
+      const kit = await localProjectRepository.loadBrandKit(brandKitId);
+      if (!kit) throw new Error("That brand kit could not be found.");
+      downloadBlob(await exportBrandKitBundle(kit), getBrandKitFilename(kit));
+    });
+
+  const importBrandKit = (file: File) =>
+    runProjectOperation(async () => {
+      const kit = await parseBrandKitBundle(file);
+      await localProjectRepository.saveBrandKit({
+        ...kit,
+        id: createId("brandkit"),
+        createdAt: new Date().toISOString(),
+      });
+      await refreshBrandKitList();
+    });
+
   const onSceneGroup = useCallback(
     (group: Konva.Group | null) => setSceneGroup(group),
     [],
@@ -1488,7 +1804,37 @@ export default function App() {
     };
   }, [exportDialogOpen, sceneGroup]);
 
-  const importAudio = async (file: File) => {
+  useEffect(() => {
+    if (!sceneGroup) {
+      setNavigatorPreviewUrl(null);
+      return;
+    }
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    const timer = window.setTimeout(() => {
+      void exportStaticImage(sceneGroup, {
+        sourceWidth: project.canvas.width,
+        sourceHeight: project.canvas.height,
+        width: 176,
+        height: Math.max(1, Math.round(176 * project.canvas.height / project.canvas.width)),
+        format: "png",
+        quality: 0.82,
+      }).then((result) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(result.blob);
+        setNavigatorPreviewUrl(objectUrl);
+      }).catch(() => {
+        if (!cancelled) setNavigatorPreviewUrl(null);
+      });
+    }, 100);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [project.canvas.height, project.canvas.width, project.effects, project.layers, sceneGroup]);
+
+  const importAudio = async (file: File): Promise<boolean> => {
     setImportError(null);
     try {
       const decoded = await decodeAudioFile(file);
@@ -1498,6 +1844,7 @@ export default function App() {
         id: assetId,
         kind: "audio",
         mime: decoded.mime,
+        name: file.name,
         width: 1,
         height: 1,
         blob: file,
@@ -1517,8 +1864,10 @@ export default function App() {
           volume: current.audio?.volume ?? 1,
         },
       });
+      return true;
     } catch (error) {
       setImportError(errorMessage(error, "That audio file could not be imported."));
+      return false;
     }
   };
 
@@ -1581,6 +1930,19 @@ export default function App() {
     }
   }, [audioElement, project.audio, timelinePlaying, timelineTime]);
 
+  const notifyExportComplete = async (message: string) => {
+    let thumbnail: string | undefined;
+    if (exportThumbnail) {
+      try {
+        const preview = await fetch(exportThumbnail).then((response) => response.blob());
+        thumbnail = URL.createObjectURL(preview);
+      } catch {
+        thumbnail = undefined;
+      }
+    }
+    notify(message, "success", thumbnail);
+  };
+
   const copyImage = async (request: ExportRequest) => {
     if (!sceneGroup) {
       setExportError(
@@ -1603,6 +1965,10 @@ export default function App() {
     setExportNotice(null);
     try {
       const current = useProjectStore.getState().project;
+      const textFamilies = current.layers
+        .filter((layer): layer is TextLayer => layer.type === "text")
+        .map((layer) => layer.fontFamily);
+      if (textFamilies.length) await ensureFonts(textFamilies);
       const result = await exportStaticImage(sceneGroup, {
         sourceWidth: current.canvas.width,
         sourceHeight: current.canvas.height,
@@ -1641,6 +2007,10 @@ export default function App() {
     setExportNotice(null);
     try {
       const current = useProjectStore.getState().project;
+      const textFamilies = current.layers
+        .filter((layer): layer is TextLayer => layer.type === "text")
+        .map((layer) => layer.fontFamily);
+      if (textFamilies.length) await ensureFonts(textFamilies);
       const result = await exportStaticImage(sceneGroup, {
         sourceWidth: current.canvas.width,
         sourceHeight: current.canvas.height,
@@ -1654,11 +2024,11 @@ export default function App() {
       const extension = result.format === "jpeg" ? "jpg" : result.format;
       const filename = `${current.name.replace(/[^a-z0-9-_]+/gi, "-").replace(/^-|-$/g, "") || "screenwell-visual"}-${result.width}x${result.height}.${extension}`;
       downloadBlob(result.blob, filename);
-      setExportNotice(
-        result.usedFallback
-          ? `This browser could not encode ${request.format.toUpperCase()}; a PNG copy was downloaded instead.`
-          : `${result.width} × ${result.height} ${result.format.toUpperCase()} downloaded.`,
-      );
+      const notice = result.usedFallback
+        ? `This browser could not encode ${request.format.toUpperCase()}; a PNG copy was downloaded instead.`
+        : `${result.width} × ${result.height} ${result.format.toUpperCase()} downloaded.`;
+      setExportNotice(notice);
+      void notifyExportComplete(notice);
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") {
         setExportNotice("Export cancelled. No file was saved.");
@@ -1689,7 +2059,8 @@ export default function App() {
       (layer) => layer.type === "video",
     );
     const hasAudio = Boolean(current.audio);
-    if (!hasAudio && (!timeline || (!timeline.tracks.length && !hasVideoLayer))) {
+    const hasClips = (timeline?.clips?.length ?? 0) > 0;
+    if (!hasAudio && !hasClips && (!timeline || (!timeline.tracks.length && !hasVideoLayer))) {
       setExportError(
         "Add a video clip, audio track, or animated layer before exporting a video.",
       );
@@ -1708,6 +2079,10 @@ export default function App() {
     editor.setTimelinePlaying(false);
 
     try {
+      const textFamilies = current.layers
+        .filter((layer): layer is TextLayer => layer.type === "text")
+        .map((layer) => layer.fontFamily);
+      if (textFamilies.length) await ensureFonts(textFamilies);
       let audioTrack: { buffer: AudioBuffer; offset: number; volume: number } | undefined;
       if (current.audio && request.format !== "gif") {
         try {
@@ -1749,7 +2124,13 @@ export default function App() {
               if (layer.type !== "video") return [];
               const asset = useEditorStore.getState().assets[layer.assetId];
               return asset?.kind === "video"
-                ? [seekVideoFrame(asset.video, time, controller.signal)]
+                ? [
+                    seekVideoFrame(
+                      asset.video,
+                      videoSeekTime(time, layer.duration, layer.playbackRate),
+                      controller.signal,
+                    ),
+                  ]
                 : [];
             }),
           );
@@ -1781,9 +2162,9 @@ export default function App() {
         result.blob,
         `${projectName}-${result.width}x${result.height}.${result.format}`,
       );
-      setExportNotice(
-        `${result.width} × ${result.height} ${result.format.toUpperCase()} ${result.format === "gif" ? "animation" : "video"} downloaded.`,
-      );
+      const notice = `${result.width} × ${result.height} ${result.format.toUpperCase()} ${result.format === "gif" ? "animation" : "video"} downloaded.`;
+      setExportNotice(notice);
+      void notifyExportComplete(notice);
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") {
         setExportNotice("Export cancelled. No file was saved.");
@@ -1834,6 +2215,10 @@ export default function App() {
     setExportNotice(null);
 
     try {
+      const textFamilies = current.layers
+        .filter((layer): layer is TextLayer => layer.type === "text")
+        .map((layer) => layer.fontFamily);
+      if (textFamilies.length) await ensureFonts(textFamilies);
       const result = await exportBatchImageZip(
         sceneGroup,
         current,
@@ -1853,9 +2238,14 @@ export default function App() {
         current.name.replace(/[^a-z0-9-_]+/gi, "-").replace(/^-|-$/g, "") ||
         "screenwell-visual";
       downloadBlob(result.blob, `${projectName}-${result.count}-images.zip`);
-      setExportNotice(
-        `${result.count} ${result.format.toUpperCase()} images downloaded as ZIP.`,
-      );
+      const notice = describeBatchResult(result);
+      setExportNotice(notice);
+      if (result.failures.length > 0) {
+        setExportError(
+          `${result.failures.length} screenshot${result.failures.length === 1 ? "" : "s"} could not be rendered: ${result.failures.map((failure) => `${failure.name} (${failure.message})`).join(", ")}`,
+        );
+      }
+      void notifyExportComplete(notice);
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") {
         setExportNotice("Export cancelled. No file was saved.");
@@ -1885,6 +2275,26 @@ export default function App() {
     )
       selectLayer(null);
   }, [project.layers, selectLayer, selectedLayerId]);
+
+  useEffect(() => {
+    const onExtensionCapture = (event: MessageEvent) => {
+      if (event.source !== window || !isExtensionCaptureMessage(event.data))
+        return;
+      try {
+        void importFiles([captureDataUrlToFile(event.data.dataUrl)]);
+      } catch (error) {
+        setImportError(
+          errorMessage(error, "That tab capture could not be imported."),
+        );
+      }
+    };
+    window.addEventListener("message", onExtensionCapture);
+    window.postMessage(
+      { source: "screenwell", type: "screenwell-ready" },
+      window.location.origin,
+    );
+    return () => window.removeEventListener("message", onExtensionCapture);
+  }, [importFiles]);
 
   useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
@@ -1977,6 +2387,7 @@ export default function App() {
         // ⌘/Ctrl+P previews the artboard the way a viewer sees it.
         if (key === "p") {
           event.preventDefault();
+          closeTransientMenus();
           setPreviewMode((value) => !value);
           return;
         }
@@ -1986,15 +2397,11 @@ export default function App() {
       if (event.key === "Escape") {
         // Escape always backs out one step: an open menu or sheet first, then any preview, then the selection.
         if (activeTransientMenu()) {
-          closeTransientMenus();
+          closeTransientMenus(true);
           return;
         }
         if (settingsOpen) {
           setSettingsOpen(false);
-          return;
-        }
-        if (shortcutsOpen) {
-          setShortcutsOpen(false);
           return;
         }
         if (previewMode) {
@@ -2011,23 +2418,34 @@ export default function App() {
 
       if (event.key === "?" || (key === "/" && event.shiftKey)) {
         event.preventDefault();
-        setShortcutsOpen((open) => !open);
+        shortcutsMenu.toggle();
+        return;
+      }
+      if (event.shiftKey && key === "p") {
+        event.preventDefault();
+        setPerformanceMode((value) => {
+          const next = !value;
+          notify(next ? "Performance mode on" : "Performance mode off", "info");
+          return next;
+        });
         return;
       }
       if (key === "s" || key === "m" || key === "t") {
         event.preventDefault();
+        closeTransientMenus();
         setTimelineOpen(false);
         setActiveTab(key === "s" ? "slide" : key === "m" ? "mockup" : "text");
         return;
       }
       if (key === "a") {
         event.preventDefault();
-        setActiveTab("audio");
+        closeTransientMenus();
+        setTimelineOpen(true);
         return;
       }
       if (key === "n") {
         event.preventDefault();
-        void createProject();
+        slideChooserMenu.openMenu();
         return;
       }
       if (key === "delete" || key === "backspace") {
@@ -2039,6 +2457,58 @@ export default function App() {
         if (selected && layer?.type !== "text") {
           event.preventDefault();
           deleteLayer(selected);
+        }
+        return;
+      }
+      // G040 — Option+arrow tilts the selected plane, so the gesture works without a pointer drag.
+      if (event.altKey && ["arrowup", "arrowdown", "arrowleft", "arrowright"].includes(key)) {
+        const current = useProjectStore.getState().project;
+        const tiltable = current.layers.filter((item) => item.type === "image" || item.type === "device");
+        const selected = useEditorStore.getState().selectedLayerId
+          ?? (tiltable.length === 1 ? tiltable[0]!.id : null);
+        const layer = current.layers.find((item) => item.id === selected);
+        if (!layer || (layer.type !== "image" && layer.type !== "device")) return;
+        event.preventDefault();
+        const step = 5;
+        const clamp = (value: number) => Math.max(-55, Math.min(55, value));
+        commitProject({
+          ...current,
+          updatedAt: new Date().toISOString(),
+          layers: current.layers.map((item) => {
+            if (item.id !== selected) return item;
+            if (item.type === "image") {
+              const base = item.perspective ?? { rotationX: 0, rotationY: 0, distance: 1 };
+              return {
+                ...item,
+                perspective: {
+                  ...base,
+                  rotationX: clamp(base.rotationX + (key === "arrowup" ? step : key === "arrowdown" ? -step : 0)),
+                  rotationY: clamp(base.rotationY + (key === "arrowleft" ? -step : key === "arrowright" ? step : 0)),
+                },
+              };
+            }
+            if (item.type !== "device") return item;
+            const base = item.render3d ?? DEFAULT_DEVICE_3D_SETTINGS;
+            return {
+              ...item,
+              renderMode: "3d",
+              render3d: {
+                ...base,
+                rotationX: clamp(base.rotationX + (key === "arrowup" ? step : key === "arrowdown" ? -step : 0)),
+                rotationY: clamp(base.rotationY + (key === "arrowleft" ? -step : key === "arrowright" ? step : 0)),
+              },
+            };
+          }),
+        });
+        return;
+      }
+      if (activeTab === "slide" && ["arrowleft", "arrowright", "arrowup", "arrowdown"].includes(key)) {
+        const index = deckSlides.findIndex((slide) => slide.id === useProjectStore.getState().project.id);
+        const direction = key === "arrowleft" || key === "arrowup" ? -1 : 1;
+        const next = deckSlides[index + direction];
+        if (next) {
+          event.preventDefault();
+          selectSlide(next.id);
         }
         return;
       }
@@ -2065,14 +2535,14 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [deleteLayer, exportDialogOpen, panelSheetOpen, previewMode, projectDialogOpen, selectLayer, settingsOpen, shortcutsOpen, timelineOpen]);
+  }, [activeTab, deckSlides, deleteLayer, exportDialogOpen, panelSheetOpen, previewMode, projectDialogOpen, selectLayer, selectSlide, settingsOpen, shortcutsMenu, timelineOpen]);
 
   const layers = project.layers;
   const selectedLayer = layers.find((layer) => layer.id === selectedLayerId);
   const selectedSourceAssetId =
     selectedLayer?.type === "device"
       ? selectedLayer.screen.assetId
-      : selectedLayer?.type === "image"
+      : selectedLayer?.type === "image" || selectedLayer?.type === "video"
         ? selectedLayer.assetId
         : null;
   const visiblePaletteColors =
@@ -2081,6 +2551,20 @@ export default function App() {
     paletteSource.assetId === selectedSourceAssetId
       ? paletteColors
       : [];
+
+  const firstMediaAssetId = (() => {
+    const first = project.layers.find((layer) => layer.type === "image" || layer.type === "device" || layer.type === "video");
+    if (!first) return null;
+    return first.type === "device" ? first.screen.assetId : first.assetId;
+  })();
+  const railAssetUrl = (selectedSourceAssetId && mediaPreviewUrl(assets[selectedSourceAssetId])) || (firstMediaAssetId && mediaPreviewUrl(assets[firstMediaAssetId])) || null;
+
+  useEffect(() => {
+    if (wasPreviewRef.current && !previewMode) {
+      requestAnimationFrame(() => previewTriggerRef.current?.focus({ preventScroll: true }));
+    }
+    wasPreviewRef.current = previewMode;
+  }, [previewMode]);
 
   useEffect(() => {
     applyThemePreference(theme);
@@ -2144,7 +2628,7 @@ export default function App() {
       );
       resetViewport();
       setImportError(null);
-      setAspectMenuOpen(false);
+      aspectMenu.close();
     } catch (error) {
       setImportError(errorMessage(error, "Canvas size could not be updated."));
     }
@@ -2152,72 +2636,46 @@ export default function App() {
 
   const selectedDeviceLayer =
     selectedLayer?.type === "device" ? selectedLayer : undefined;
-  const stageDevice3D =
-    selectedDeviceLayer?.render3d ?? DEFAULT_DEVICE_3D_SETTINGS;
-  const tiltActive = selectedDeviceLayer?.renderMode === "3d";
+  const selectedImageLayer =
+    selectedLayer?.type === "image" ? selectedLayer : undefined;
+  const selectedTiltLayer = selectedDeviceLayer ?? selectedImageLayer;
+  const stageTilt = selectedDeviceLayer
+    ? (selectedDeviceLayer.render3d ?? DEFAULT_DEVICE_3D_SETTINGS)
+    : {
+        rotationX: selectedImageLayer?.perspective?.rotationX ?? 0,
+        rotationY: selectedImageLayer?.perspective?.rotationY ?? 0,
+        perspective: selectedImageLayer?.perspective?.distance ?? 1.4,
+      };
+  const tiltActive = Boolean(
+    selectedDeviceLayer?.renderMode === "3d" ||
+      (selectedImageLayer?.perspective &&
+        (Math.abs(selectedImageLayer.perspective.rotationX) > 0.01 ||
+          Math.abs(selectedImageLayer.perspective.rotationY) > 0.01)),
+  );
 
-  useEffect(() => {
-    if (!zoomMenuOpen && !tiltMenuOpen && !aspectMenuOpen) return;
-    const closeMenus = () => {
-      setZoomMenuOpen(false);
-      setTiltMenuOpen(false);
-      setAspectMenuOpen(false);
-    };
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      if (
-        target instanceof Element &&
-        target.closest(".zoom-control, .tilt-control, .aspect-control")
-      )
-        return;
-      closeMenus();
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") closeMenus();
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [zoomMenuOpen, tiltMenuOpen, aspectMenuOpen]);
-
-  // Escape lets a selection go, so the inspector returns to the shot-level view without hunting
-  // for a close control.
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || !isReady || introOpen) return;
-      if (settingsOpen || projectDialogOpen || exportDialogOpen) return;
-      if (!useEditorStore.getState().selectedLayerId) return;
-      if (activeTransientMenu()) return;
-      event.preventDefault();
-      setShortcutsOpen(false);
-      setPreviewMode(false);
-      setTimelineOpen(false);
-      useEditorStore.getState().selectLayer(null);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [exportDialogOpen, introOpen, isReady, projectDialogOpen, settingsOpen]);
+  useEscapeOwnership(() => {
+    if (!isReady || introOpen) return;
+    if (settingsOpen || projectDialogOpen || exportDialogOpen) return;
+    if (!useEditorStore.getState().selectedLayerId) return;
+    setPreviewMode(false);
+    setTimelineOpen(false);
+    useEditorStore.getState().selectLayer(null);
+  });
 
   const openTiltMenu = () => {
-    if (tiltMenuOpen) {
-      setTiltMenuOpen(false);
+    if (tiltMenu.open) {
+      tiltMenu.close();
       return;
     }
-    setZoomMenuOpen(false);
-    setAspectMenuOpen(false);
     const current = useProjectStore.getState().project;
     const selectedId = useEditorStore.getState().selectedLayerId;
     const target = current.layers.find((layer) => layer.id === selectedId);
-    // The menu always opens and explains itself inside, so Tilt is never a dead control.
-    if (!target || target.type !== "device") {
+    if (!target || (target.type !== "device" && target.type !== "image")) {
       setImportError(null);
-      setTiltMenuOpen(true);
+      tiltMenu.openMenu();
       return;
     }
-    if (target.renderMode !== "3d") {
+    if (target.type === "device" && target.renderMode !== "3d") {
       commitProject({
         ...current,
         updatedAt: new Date().toISOString(),
@@ -2232,25 +2690,78 @@ export default function App() {
         ),
       });
     }
-    setTiltMenuOpen(true);
+    tiltMenu.openMenu();
   };
 
-  const setDeviceTilt = (key: "rotationX" | "rotationY", value: number) => {
+  const setTiltAngles = (rotationX: number, rotationY: number) => {
     const current = useProjectStore.getState().project;
     const selectedId = useEditorStore.getState().selectedLayerId;
     const target = current.layers.find((layer) => layer.id === selectedId);
-    if (!target || target.type !== "device") return;
+    if (!target) return;
+    const clampedX = Math.max(-55, Math.min(55, Math.round(rotationX)));
+    const clampedY = Math.max(-55, Math.min(55, Math.round(rotationY)));
+    if (target.type === "device") {
+      commitProject({
+        ...current,
+        updatedAt: new Date().toISOString(),
+        layers: current.layers.map((layer) =>
+          layer.id === target.id && layer.type === "device"
+            ? {
+                ...layer,
+                renderMode: "3d",
+                render3d: {
+                  ...(layer.render3d ?? DEFAULT_DEVICE_3D_SETTINGS),
+                  rotationX: clampedX,
+                  rotationY: clampedY,
+                },
+              }
+            : layer,
+        ),
+      });
+    } else if (target.type === "image") {
+      commitProject({
+        ...current,
+        updatedAt: new Date().toISOString(),
+        layers: current.layers.map((layer) =>
+          layer.id === target.id && layer.type === "image"
+            ? {
+                ...layer,
+                perspective: {
+                  rotationX: clampedX,
+                  rotationY: clampedY,
+                  distance: layer.perspective?.distance ?? 1.4,
+                },
+              }
+            : layer,
+        ),
+      });
+    }
+  };
+
+  const setDeviceTilt = (key: "rotationX" | "rotationY", value: number) => {
+    setTiltAngles(
+      key === "rotationX" ? value : stageTilt.rotationX,
+      key === "rotationY" ? value : stageTilt.rotationY,
+    );
+  };
+
+  const setLayerCompositionScale = (nextScale: number) => {
+    const current = useProjectStore.getState().project;
+    const selectedId = useEditorStore.getState().selectedLayerId;
+    const target = current.layers.find((layer) => layer.id === selectedId);
+    if (!target) return;
+    const clamped = Math.max(0.15, Math.min(4, nextScale));
     commitProject({
       ...current,
       updatedAt: new Date().toISOString(),
       layers: current.layers.map((layer) =>
-        layer.id === target.id && layer.type === "device"
+        layer.id === target.id
           ? {
               ...layer,
-              renderMode: "3d",
-              render3d: {
-                ...(layer.render3d ?? DEFAULT_DEVICE_3D_SETTINGS),
-                [key]: value,
+              transform: {
+                ...layer.transform,
+                scaleX: clamped,
+                scaleY: clamped,
               },
             }
           : layer,
@@ -2283,12 +2794,24 @@ export default function App() {
         ref={fileInputRef}
         className="visually-hidden"
         type="file"
-        accept="image/png,image/jpeg,image/webp,video/mp4,video/webm"
+        accept="image/png,image/jpeg,image/webp,image/gif,image/apng,image/bmp,image/avif,video/mp4,video/webm"
         multiple
         aria-label="Select a media file"
         onChange={(event) => {
           const files = Array.from(event.currentTarget.files ?? []);
           if (files.length) void importFiles(files, importIntent);
+          event.currentTarget.value = "";
+        }}
+      />
+      <input
+        ref={audioFileInputRef}
+        className="visually-hidden"
+        type="file"
+        accept="audio/mpeg,audio/wav,audio/mp4,audio/webm,audio/ogg"
+        aria-label="Select an audio file"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          if (file) void importAudio(file);
           event.currentTarget.value = "";
         }}
       />
@@ -2303,8 +2826,9 @@ export default function App() {
           >
             <Icon name="chevron" size={13} className="save-pill-back" />
             <span className="save-pill-label">
+              {/* G163 — say where the work lives, not just that it is saved. */}
               {saveState === "saved" && project.layers.length > 0
-                ? "Saved"
+                ? "Saved on device"
                 : saveState === "saving"
                   ? "Saving"
                   : saveState === "unsaved" || saveState === "saved"
@@ -2361,93 +2885,81 @@ export default function App() {
           </div>
           <div className="topbar-command-cluster" role="group" aria-label="Workspace">
             <button
+              ref={(node) => { shortcutsMenu.triggerRef.current = node }}
               className="pill-icon"
               type="button"
               aria-label="Keyboard shortcuts"
               aria-haspopup="dialog"
-              aria-expanded={shortcutsOpen}
+              aria-expanded={shortcutsMenu.open}
               aria-controls="shortcuts-menu"
               title="Shortcuts (⇧/)"
-              onClick={() => setShortcutsOpen((open) => !open)}
+              onClick={shortcutsMenu.toggle}
             >
               <Icon name="command" size={16} />
             </button>
             <button
-              className="pill-icon"
-              type="button"
-              aria-label="Performance mode"
-              aria-pressed={performanceMode}
-              title="Performance mode (⇧P)"
-              onClick={() => setPerformanceMode((value) => !value)}
-            >
-              <Icon name="bolt" size={16} />
-            </button>
-            <button
+              ref={previewTriggerRef}
               className="pill-icon"
               type="button"
               aria-label="Preview artboard"
               aria-pressed={previewMode}
               title="Preview (⌘P)"
-              onClick={() => setPreviewMode((value) => !value)}
+              onClick={() => {
+                closeTransientMenus();
+                setPreviewMode((value) => !value);
+              }}
             >
               <Icon name="eye" size={16} />
             </button>
             <button
+              ref={(node) => { workspaceMore.triggerRef.current = node }}
               className="pill-icon"
               type="button"
-              aria-label="Settings"
-              title="Settings"
-              onClick={() => setSettingsOpen(true)}
+              aria-label="More workspace tools"
+              aria-haspopup="menu"
+              aria-expanded={workspaceMore.open}
+              title="More tools"
+              onClick={workspaceMore.toggle}
             >
-              <Icon name="sliders" size={16} />
-            </button>
-            <button
-              className="pill-icon"
-              type="button"
-              aria-label={`Theme: ${theme}`}
-              title={`Theme: ${theme}`}
-              onClick={() =>
-                setTheme((current) =>
-                  current === "auto"
-                    ? resolvedTheme === "dark"
-                      ? "light"
-                      : "dark"
-                    : current === "dark"
-                      ? "light"
-                      : "dark",
-                )
-              }
-            >
-              <Icon name={resolvedTheme === "dark" ? "sun" : "moon"} size={16} />
-            </button>
-            <button
-              className="pill-icon projects-button"
-              type="button"
-              aria-label="Projects"
-              title="Projects"
-              disabled={!isReady}
-              onClick={() => setProjectDialogOpen(true)}
-            >
-              <Icon name="grid" size={17} />
+              <Icon name="more" size={16} />
             </button>
           </div>
+          {workspaceMore.open && (
+            <div ref={(node) => { workspaceMore.surfaceRef.current = node }} className="workspace-more-menu" role="menu" aria-label="Workspace tools">
+              <button type="button" role="menuitem" aria-pressed={performanceMode} onClick={() => { setPerformanceMode((value) => { const next = !value; notify(next ? "Performance mode on" : "Performance mode off"); return next }); workspaceMore.close() }}><Icon name="bolt" size={15} /> Performance</button>
+              <button type="button" role="menuitem" onClick={() => { setSettingsOpen(true); workspaceMore.close() }}><Icon name="sliders" size={15} /> Settings</button>
+              <button type="button" role="menuitem" onClick={() => { setTheme((current) => current === "auto" ? (resolvedTheme === "dark" ? "light" : "dark") : current === "dark" ? "light" : "dark"); workspaceMore.close() }}><Icon name={resolvedTheme === "dark" ? "sun" : "moon"} size={15} /> Theme: {theme}</button>
+              <button type="button" role="menuitem" disabled={!isReady} onClick={() => { setProjectDialogOpen(true); workspaceMore.close() }}><Icon name="grid" size={15} /> Projects</button>
+              <button type="button" role="menuitem" disabled={!isReady} onClick={() => { workspaceMore.close(); void exportBundle().then((ok) => { if (ok) notify("Saved portable .screenwell file", "success") }) }}><Icon name="download" size={15} /> Save to desktop</button>
+            </div>
+          )}
+          <button
+            className="pill-icon mobile-handoff-button"
+            type="button"
+            aria-label="Send to desktop"
+            title="Save .screenwell file for desktop"
+            disabled={!isReady}
+            onClick={() => {
+              void exportBundle().then((ok) => {
+                if (ok) notify("Saved portable .screenwell file for desktop", "success");
+              });
+            }}
+          >
+            <Icon name="download" size={16} />
+          </button>
           <button
             className="pill-icon mobile-export-button"
             type="button"
             aria-label="Export"
             title="Export"
-            onClick={() => {
-              setExportError(null);
-              setExportNotice(null);
-              setExportProgress(null);
-              setExportDialogOpen(true);
-            }}
+            onClick={requestExportDialog}
           >
             <Icon name="upload" size={16} />
           </button>
         </div>
-        {shortcutsOpen && (
+        {shortcutsMenu.open && (
           <div
+            ref={(node) => { shortcutsMenu.surfaceRef.current = node }}
             className="shortcuts-menu"
             id="shortcuts-menu"
             role="dialog"
@@ -2510,32 +3022,17 @@ export default function App() {
               </span>
               <span className="widget-tab-label">Text</span>
             </button>
-            <button
-              className={`widget-tab${activeTab === "audio" ? " is-active" : ""}`}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "audio"}
-              onClick={() => setActiveTab("audio")}
-            >
-              <span className="widget-tab-icon" aria-hidden="true">
-                <Icon name="music" size={20} />
-              </span>
-              <span className="widget-tab-label">Audio</span>
-            </button>
           </div>
           <div className="panel-scroll">
-            {(activeTab === "mockup" || activeTab === "slide") && (
+            {activeTab === "mockup" && (
               <SetupPanel
                 importing={isImporting}
                 onBrowse={() => openImagePicker({ type: "screenshot" })}
+                onBrowseAssets={() => { setProjectInitialSection("assets"); setProjectDialogOpen(true) }}
                 onAddLogo={() => openImagePicker({ type: "logo" })}
                 onApplyLayout={applyLayout}
                 // A combo needs the screenshot itself, not necessarily a selected layer.
-                canApplyLayout={
-                  selectedLayer?.type === "image" ||
-                  selectedLayer?.type === "device" ||
-                  project.layers.some((layer) => layer.type === "image")
-                }
+                canApplyLayout={true}
                 onFocusInspector={() =>
                   document
                     .querySelector<HTMLElement>(".layer-inspector-section")
@@ -2544,15 +3041,25 @@ export default function App() {
                 onApplyDevice={(deviceId) => {
                   if (selectedLayer?.type === "image" || selectedLayer?.type === "device") {
                     replaceLayerAsDevice(selectedLayer.id, deviceId);
+                  } else {
+                    const current = useProjectStore.getState().project;
+                    const blank = makeEmptyDeviceLayer(deviceId, current);
+                    commitProject({ ...current, updatedAt: new Date().toISOString(), layers: [...current.layers, blank] });
+                    selectLayer(blank.id);
                   }
                 }}
+              />
+            )}
+            {activeTab === "slide" && (
+              <SlidePanel
+                onAddMedia={() => openImagePicker({ type: "screenshot" })}
+                onLoadBackgroundUrl={(url) => void importBackgroundUrl(url)}
               />
             )}
             {activeTab === "text" && (
               <section className="text-panel" aria-labelledby="text-heading">
                 <div className="text-panel-mark" aria-hidden="true">Aa</div>
                 <h2 id="text-heading">Text</h2>
-                <p className="text-panel-note">Type and style words</p>
                 <button
                   className="text-panel-add"
                   type="button"
@@ -2561,8 +3068,40 @@ export default function App() {
                 >
                   <Icon name="plus" size={13} /> Add
                 </button>
+                <div className="text-object-list" role="group" aria-label="Text layers">
+                  {project.layers.filter((layer): layer is TextLayer => layer.type === "text").map((layer) => (
+                    <button key={layer.id} type="button" aria-pressed={selectedLayerId === layer.id} onClick={() => selectLayer(layer.id)}>
+                      <span>Aa</span><b>{layer.name}</b>
+                    </button>
+                  ))}
+                </div>
+                <div className="type-preset-head">
+                  <span>Looks</span>
+                  <div className="type-preset-pager">
+                    <button
+                      type="button"
+                      aria-label="Previous text presets"
+                      disabled={textPresetPage === 0}
+                      onClick={() => setTextPresetPage((page) => Math.max(0, page - 1))}
+                    >
+                      ‹
+                    </button>
+                    <span>{textPresetPage + 1}/{Math.ceil(TEXT_PRESETS.length / TEXT_PRESET_PAGE_SIZE)}</span>
+                    <button
+                      type="button"
+                      aria-label="Next text presets"
+                      disabled={(textPresetPage + 1) * TEXT_PRESET_PAGE_SIZE >= TEXT_PRESETS.length}
+                      onClick={() => setTextPresetPage((page) => Math.min(Math.ceil(TEXT_PRESETS.length / TEXT_PRESET_PAGE_SIZE) - 1, page + 1))}
+                    >
+                      ›
+                    </button>
+                  </div>
+                </div>
                 <div className="type-preset-grid" aria-label="Type presets">
-                  {TEXT_PRESETS.map((preset) => (
+                  {TEXT_PRESETS.slice(
+                    textPresetPage * TEXT_PRESET_PAGE_SIZE,
+                    textPresetPage * TEXT_PRESET_PAGE_SIZE + TEXT_PRESET_PAGE_SIZE,
+                  ).map((preset) => (
                     <button
                       key={preset.id}
                       className="type-preset"
@@ -2572,77 +3111,20 @@ export default function App() {
                     >
                       <span
                         style={{
+                          fontFamily: preset.fontFamily,
+                          fontStyle: preset.fontStyle,
                           fontSize: preset.preview,
-                          fontWeight: preset.fontWeight === "bold" ? 700 : 400,
+                          fontWeight: preset.fontWeight,
                         }}
                       >
-                        Aa
+                        {selectedLayer?.type === "text" && selectedLayer.text.trim()
+                          ? selectedLayer.text
+                          : preset.label}
                       </span>
                       <small>{preset.label}</small>
                     </button>
                   ))}
                 </div>
-              </section>
-            )}
-            {activeTab === "audio" && (
-              <section className="audio-panel" aria-labelledby="audio-heading">
-                <input
-                  ref={audioFileInputRef}
-                  className="visually-hidden"
-                  type="file"
-                  accept="audio/mpeg,audio/wav,audio/mp4,audio/webm,audio/ogg"
-                  aria-label="Select an audio file"
-                  onChange={(event) => {
-                    const file = event.currentTarget.files?.[0];
-                    if (file) void importAudio(file);
-                    event.currentTarget.value = "";
-                  }}
-                />
-                <h2 id="audio-heading">Audio</h2>
-                {project.audio ? (
-                  <>
-                    <div className="audio-track">
-                      <span className="audio-track-mark" aria-hidden="true">
-                        <Icon name="music" size={15} />
-                      </span>
-                      <span className="audio-track-copy">
-                        <strong>{project.audio.name}</strong>
-                        <small>{project.audio.duration.toFixed(1)}s</small>
-                      </span>
-                      <button
-                        className="setup-section-icon"
-                        type="button"
-                        aria-label="Remove audio"
-                        onClick={removeAudio}
-                      >
-                        <Icon name="trash" size={14} />
-                      </button>
-                    </div>
-                    <label className="audio-volume">
-                      <span>Volume</span>
-                      <input
-                        aria-label="Audio volume"
-                        type="range"
-                        min="0"
-                        max="1"
-                        step="0.01"
-                        value={project.audio.volume}
-                        onChange={(event) =>
-                          updateAudio({ volume: Number(event.currentTarget.value) })
-                        }
-                      />
-                    </label>
-                  </>
-                ) : (
-                  <button
-                    className="audio-add"
-                    type="button"
-                    aria-label="Add audio"
-                    onClick={() => audioFileInputRef.current?.click()}
-                  >
-                    <Icon name="plus" size={14} /> Add audio
-                  </button>
-                )}
               </section>
             )}
             {activeTab === "mockup" && (
@@ -2657,8 +3139,7 @@ export default function App() {
               />
             )}
 
-            {activeTab !== "audio" && (
-              <CanvasInspector
+            <CanvasInspector
                 project={project}
                 selectedLayer={selectedLayer}
                 onDeleteLayer={deleteLayer}
@@ -2680,7 +3161,6 @@ export default function App() {
                 onApplyPaletteGradient={applyPaletteGradient}
                 onError={setImportError}
               />
-            )}
           </div>
         </aside>
 
@@ -2706,7 +3186,7 @@ export default function App() {
                   }}
                   role="button"
                   tabIndex={0}
-                  aria-label="Open media picker"
+                  aria-label="Add screen"
                   onClick={() => openImagePicker({ type: "screenshot" })}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
@@ -2720,15 +3200,22 @@ export default function App() {
                   </h2>
                   <span className="empty-artwork-mark" aria-hidden="true">
                     <svg viewBox="0 0 64 56" fill="none">
-                      <rect x="4" y="10" width="30" height="28" rx="8" fill="#c9c9c9" />
-                      <rect x="26" y="4" width="30" height="28" rx="8" fill="#dedede" />
-                      <rect x="34" y="20" width="24" height="24" rx="8" fill="#e9e9e9" />
-                      <circle cx="32" cy="36" r="15" fill="#0d0d0d" />
-                      <path d="M32 29v14M25 36h14" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
+                      <g transform="rotate(-10 19 24)">
+                        <rect x="4" y="10" width="30" height="28" rx="7" fill="#c9c9c9" />
+                        <circle cx="13" cy="18" r="2.6" fill="#efefef" />
+                        <path d="M7 33l8-8 5 5 4-4 7 7H7z" fill="#e6e6e6" />
+                      </g>
+                      <g transform="rotate(7 41 18)">
+                        <rect x="24" y="5" width="30" height="28" rx="7" fill="#dedede" />
+                        <circle cx="33" cy="13" r="2.6" fill="#f7f7f7" />
+                        <path d="M27 28l8-8 5 5 5-5 6 8H27z" fill="#f2f2f2" />
+                      </g>
+                      <circle cx="33" cy="36" r="14.5" fill="#0d0d0d" />
+                      <path d="M33 29.5v13M26.5 36h13" stroke="#fff" strokeWidth="2.1" strokeLinecap="round" />
                     </svg>
                   </span>
-                  <span className="empty-artwork-title">Drop or Paste</span>
-                  <span className="empty-artwork-copy">Images &amp; Videos</span>
+                  <span className="empty-artwork-title empty-artwork-title-default">Add screen</span>
+                  <span className="empty-artwork-title empty-artwork-title-hover">Select screen</span>
                 </div>
               )}
               {isDraggingFile && (
@@ -2740,20 +3227,26 @@ export default function App() {
                   <span>PNG · JPG · WEBP · MP4 · WEBM</span>
                 </div>
               )}
-              <button
-                className="stage-preview-button"
-                type="button"
-                aria-label="Preview export"
-                title="Preview export"
-                onClick={() => {
-                  setExportError(null);
-                  setExportNotice(null);
-                  setExportProgress(null);
-                  setExportDialogOpen(true);
-                }}
-              >
-                <Icon name="cursor" size={16} />
-              </button>
+              {previewMode ? (
+                <button
+                  className="preview-exit-button"
+                  type="button"
+                  aria-label="Exit preview"
+                  onClick={() => setPreviewMode(false)}
+                >
+                  <Icon name="close" size={14} /> Exit preview
+                </button>
+              ) : (
+                <button
+                  className="stage-preview-button"
+                  type="button"
+                  aria-label="Preview export"
+                  title="Preview export"
+                  onClick={requestExportDialog}
+                >
+                  <Icon name="cursor" size={16} />
+                </button>
+              )}
             </div>
 
             {!roomy && !roomHintDismissed && (
@@ -2787,18 +3280,20 @@ export default function App() {
               </button>
             )}
 
+            <TextToolbar />
+
             <div className={`canvas-toolbar${timelineOpen ? " is-raised" : ""}`} aria-label="Canvas controls">
-              {timelineOpen && <TimelineTransport />}
               <div className="aspect-control">
                 <button
+                  ref={(node) => { aspectMenu.triggerRef.current = node }}
                   className="toolbar-button aspect-button"
                   type="button"
                   aria-haspopup="menu"
-                  aria-expanded={aspectMenuOpen}
+                  aria-expanded={aspectMenu.open}
                   onClick={() => {
                     setAspectWidth(String(project.canvas.width));
                     setAspectHeight(String(project.canvas.height));
-                    setAspectMenuOpen((open) => !open);
+                    aspectMenu.toggle();
                   }}
                 >
                   <span className="toolbar-ratio-icon" aria-hidden="true">
@@ -2810,8 +3305,9 @@ export default function App() {
                   </span>
                   {aspectRatioLabel}
                 </button>
-                {aspectMenuOpen && (
+                {aspectMenu.open && (
                   <div
+                    ref={(node) => { aspectMenu.surfaceRef.current = node }}
                     className="aspect-menu"
                     role="dialog"
                     aria-label="Canvas size"
@@ -2866,29 +3362,40 @@ export default function App() {
                         <Icon name="arrow" size={14} />
                       </button>
                     </div>
-                    <div className="aspect-preset-grid">
-                      {CANVAS_SIZE_PRESETS.map((preset) => (
-                        <button
-                          key={preset.id}
-                          className={`aspect-preset${canvasUsesSize(project.canvas, preset) ? " is-active" : ""}`}
-                          type="button"
-                          onClick={() =>
-                            applyAspectSize(preset.width, preset.height)
-                          }
-                        >
-                          <span
-                            className="aspect-preset-shape"
-                            style={{
-                              aspectRatio: `${preset.width} / ${preset.height}`,
-                            }}
-                            aria-hidden="true"
-                          />
-                          <span className="aspect-preset-label">{preset.label}</span>
-                          <span className="aspect-preset-size">
-                            {preset.width} × {preset.height}
-                          </span>
-                        </button>
-                      ))}
+                    <div className="aspect-preset-groups">
+                      {(["ratio", "social", "web", "device", "print"] as const).map((group) => {
+                        const groupPresets = CANVAS_SIZE_PRESETS.filter((preset) => preset.group === group);
+                        if (groupPresets.length === 0) return null;
+                        return (
+                          <div className="aspect-preset-group" key={group}>
+                            <h3 className="aspect-preset-group-title">{group[0]!.toUpperCase() + group.slice(1)}</h3>
+                            <div className="aspect-preset-grid">
+                              {groupPresets.map((preset) => (
+                                <button
+                                  key={preset.id}
+                                  className={`aspect-preset${canvasUsesSize(project.canvas, preset) ? " is-active" : ""}`}
+                                  type="button"
+                                  onClick={() =>
+                                    applyAspectSize(preset.width, preset.height)
+                                  }
+                                >
+                                  <span
+                                    className="aspect-preset-shape"
+                                    style={{
+                                      aspectRatio: `${preset.width} / ${preset.height}`,
+                                    }}
+                                    aria-hidden="true"
+                                  />
+                                  <span className="aspect-preset-label">{preset.label}</span>
+                                  <span className="aspect-preset-size">
+                                    {preset.width} × {preset.height}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -2910,13 +3417,11 @@ export default function App() {
                 </span>
               </button>
               <span className="toolbar-divider" />
-              <button
-                className="toolbar-add"
-                type="button"
-                aria-label="Add media"
-                onClick={() => openImagePicker({ type: "screenshot" })}
-              >
+              <button className="toolbar-add" type="button" aria-label="Add slide" title="Add slide" onClick={() => slideChooserMenu.toggle()}>
                 <Icon name="plus" size={17} />
+              </button>
+              <button className="toolbar-add-media" type="button" aria-label="Add media" title="Add media" onClick={() => openImagePicker({ type: "screenshot" })}>
+                <Icon name="image" size={16} />
               </button>
               <span className="toolbar-divider" />
               <button
@@ -2927,7 +3432,7 @@ export default function App() {
                 aria-label="Animate"
                 onClick={() => setTimelineOpen((open) => !open)}
               >
-                {timelineOpen ? <Icon name="more" size={16} /> : <><Icon name="diamonds" size={16} /> Animate</>}
+                <Icon name="diamonds" size={16} /> Animate
               </button>
             </div>
             <div className="canvas-status">
@@ -2962,53 +3467,88 @@ export default function App() {
 
         <StageRail
           project={project}
+          selectedLayer={selectedLayer}
           zoom={zoom}
+          assetUrl={railAssetUrl}
+          scenePreviewUrl={navigatorPreviewUrl}
           activeLayout={activeLayout}
           baseLayoutOnly={timelineOpen}
-          canApplyLayout={
-            selectedLayer?.type === "image" || selectedLayer?.type === "device"
-          }
+          canApplyLayout={true}
           onApplyLayout={applyLayout}
-          onOpenProjects={() => setProjectDialogOpen(true)}
-          onOpenExport={() => {
-            setExportError(null);
-            setExportNotice(null);
-            setExportProgress(null);
-            setExportDialogOpen(true);
+          onOpenProjects={() => {
+            closeTransientMenus();
+            setProjectDialogOpen(true);
           }}
+          onOpenExport={requestExportDialog}
           onResetViewport={resetViewport}
           showExport={!panelSheetOpen}
           showTools={!panelSheetOpen}
           slides={deckSlides}
           activeSlideId={project.id}
           onSelectSlide={selectSlide}
-          onNewShot={() => void addSlide()}
-          onOpenZoom={() => setZoomMenuOpen((open) => !open)}
-          zoomMenuOpen={zoomMenuOpen}
+          activeMode={activeTab}
+          pan={pan}
+          onPanChange={setPan}
+          onApplyBackground={(background) => {
+            const current = useProjectStore.getState().project;
+            commitProject({ ...current, updatedAt: new Date().toISOString(), canvas: { ...current.canvas, background } });
+          }}
+          onSelectLayer={selectLayer}
+          onNewShot={() => slideChooserMenu.toggle()}
+          onOpenZoom={zoomMenu.toggle}
+          zoomMenuOpen={zoomMenu.open}
           tools={
             <>
               <div className="rail-tool-group">
                 <div className="zoom-control">
                   <button
-                    ref={zoomTriggerRef}
+                    ref={(node) => { zoomMenu.triggerRef.current = node }}
                     className="pill rail-tool-pill is-zoom"
                     type="button"
                     aria-haspopup="menu"
-                    aria-expanded={zoomMenuOpen}
-                    onClick={() => {
-                      setTiltMenuOpen(false);
-                      setZoomMenuOpen((open) => !open);
-                    }}
+                    aria-expanded={zoomMenu.open}
+                    onClick={zoomMenu.toggle}
                   >
                     <Icon name="zoomIn" size={18} /> Zoom
                   </button>
                   <FloatingMenu
-                    anchor={zoomTriggerRef.current}
-                    open={zoomMenuOpen}
+                    anchor={zoomMenu.triggerRef.current}
+                    open={zoomMenu.open}
+                    surfaceRef={(node) => { zoomMenu.surfaceRef.current = node }}
                     className="zoom-menu"
                     role="menu"
                     label="Zoom level"
                   >
+                      <label className="zoom-slider-row">
+                        <span>View</span>
+                        <input
+                          aria-label="Continuous zoom"
+                          type="range"
+                          min="0.5"
+                          max="3"
+                          step="0.01"
+                          value={zoom}
+                          onChange={(event) => setZoom(Number(event.currentTarget.value))}
+                        />
+                        <b>{Math.round(zoom * 100)}%</b>
+                      </label>
+                      {selectedLayer && (
+                        <label className="zoom-slider-row">
+                          <span>Layer</span>
+                          <input
+                            aria-label="Composition zoom"
+                            type="range"
+                            min="0.2"
+                            max="3"
+                            step="0.02"
+                            value={selectedLayer.transform.scaleX}
+                            onChange={(event) =>
+                              setLayerCompositionScale(Number(event.currentTarget.value))
+                            }
+                          />
+                          <b>{Math.round(selectedLayer.transform.scaleX * 100)}%</b>
+                        </label>
+                      )}
                       {[0.5, 0.75, 1, 1.25, 1.5].map((level) => (
                         <button
                           key={level}
@@ -3019,7 +3559,7 @@ export default function App() {
                           role="menuitem"
                           onClick={() => {
                             setZoom(level);
-                            setZoomMenuOpen(false);
+                            zoomMenu.close();
                           }}
                         >
                           {Math.round(level * 100)}%
@@ -3030,7 +3570,7 @@ export default function App() {
                         role="menuitem"
                         onClick={() => {
                           resetViewport();
-                          setZoomMenuOpen(false);
+                          zoomMenu.close();
                         }}
                       >
                         Fit
@@ -3039,30 +3579,69 @@ export default function App() {
                 </div>
                 <div className="tilt-control">
                   <button
-                    ref={tiltTriggerRef}
-                    className={`pill rail-tool-pill is-plain${tiltMenuOpen ? " is-active" : ""}`}
+                    ref={(node) => { tiltMenu.triggerRef.current = node }}
+                    className={`pill rail-tool-pill is-plain${tiltMenu.open ? " is-active" : ""}`}
                     type="button"
                     aria-haspopup="true"
-                    aria-expanded={tiltMenuOpen}
+                    aria-expanded={tiltMenu.open}
                     aria-pressed={tiltActive}
                     onClick={openTiltMenu}
                   >
                     <Icon name="tilt" size={17} /> Tilt
                   </button>
                   <FloatingMenu
-                    anchor={tiltTriggerRef.current}
-                    open={tiltMenuOpen}
+                    anchor={tiltMenu.triggerRef.current}
+                    open={tiltMenu.open}
+                    surfaceRef={(node) => { tiltMenu.surfaceRef.current = node }}
                     className="tilt-menu"
                     role="group"
                     label="Tilt controls"
                   >
-                      <div className="tilt-menu-title">Tilt</div>
-                      {selectedDeviceLayer ? (
+                      <div className="tilt-menu-head">
+                        <div className="tilt-menu-title">Tilt</div>
+                        {selectedTiltLayer && (
+                          <button
+                            type="button"
+                            className="tilt-reset-button"
+                            onClick={() => setTiltAngles(0, 0)}
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                      {selectedTiltLayer ? (
                         <>
+                          <div
+                            className="tilt-pad"
+                            role="application"
+                            aria-label="Tilt drag pad"
+                            onPointerDown={(event) => {
+                              event.currentTarget.setPointerCapture(event.pointerId);
+                              const rect = event.currentTarget.getBoundingClientRect();
+                              const nx = Math.max(-1, Math.min(1, ((event.clientX - rect.left) / rect.width) * 2 - 1));
+                              const ny = Math.max(-1, Math.min(1, ((event.clientY - rect.top) / rect.height) * 2 - 1));
+                              setTiltAngles(-ny * 55, nx * 55);
+                            }}
+                            onPointerMove={(event) => {
+                              if (event.buttons === 0) return;
+                              const rect = event.currentTarget.getBoundingClientRect();
+                              const nx = Math.max(-1, Math.min(1, ((event.clientX - rect.left) / rect.width) * 2 - 1));
+                              const ny = Math.max(-1, Math.min(1, ((event.clientY - rect.top) / rect.height) * 2 - 1));
+                              setTiltAngles(-ny * 55, nx * 55);
+                            }}
+                          >
+                            <span
+                              className="tilt-pad-thumb"
+                              style={{
+                                left: `${50 + (stageTilt.rotationY / 55) * 50}%`,
+                                top: `${50 - (stageTilt.rotationX / 55) * 50}%`,
+                              }}
+                            />
+                          </div>
                           <label className="tilt-field">
                             <span>
                               Tilt X{" "}
-                              <b>{Math.round(stageDevice3D.rotationX)}°</b>
+                              <b>{Math.round(stageTilt.rotationX)}°</b>
                             </span>
                             <input
                               aria-label="Stage tilt X"
@@ -3070,7 +3649,7 @@ export default function App() {
                               min="-55"
                               max="55"
                               step="1"
-                              value={stageDevice3D.rotationX}
+                              value={stageTilt.rotationX}
                               onChange={(event) =>
                                 setDeviceTilt(
                                   "rotationX",
@@ -3082,7 +3661,7 @@ export default function App() {
                           <label className="tilt-field">
                             <span>
                               Tilt Y{" "}
-                              <b>{Math.round(stageDevice3D.rotationY)}°</b>
+                              <b>{Math.round(stageTilt.rotationY)}°</b>
                             </span>
                             <input
                               aria-label="Stage tilt Y"
@@ -3090,7 +3669,7 @@ export default function App() {
                               min="-55"
                               max="55"
                               step="1"
-                              value={stageDevice3D.rotationY}
+                              value={stageTilt.rotationY}
                               onChange={(event) =>
                                 setDeviceTilt(
                                   "rotationY",
@@ -3102,7 +3681,7 @@ export default function App() {
                         </>
                       ) : (
                         <p className="panel-hint">
-                          Select a device layer to tilt it.
+                          Select a device or screenshot layer to tilt it.
                         </p>
                       )}
                   </FloatingMenu>
@@ -3129,6 +3708,9 @@ export default function App() {
           project={project}
           selectedLayer={selectedLayer}
           onClose={() => setTimelineOpen(false)}
+          onAddAudio={() => audioFileInputRef.current?.click()}
+          onRemoveAudio={removeAudio}
+          onAudioChange={updateAudio}
         />
       )}
 
@@ -3150,19 +3732,24 @@ export default function App() {
         theme={theme}
         onThemeChange={setTheme}
         performanceMode={performanceMode}
-        onPerformanceChange={setPerformanceMode}
+        onPerformanceChange={(value) => {
+          setPerformanceMode(value);
+          notify(value ? "Performance mode on" : "Performance mode off", "info");
+        }}
         defaultDevice={defaultDevice}
         onDefaultDeviceChange={setDefaultDevice}
       />
 
       <ProjectManagerDialog
         open={projectDialogOpen}
+        initialSection={projectInitialSection}
         cloudExtraAsset={audioAssetRef.current}
         theme={theme}
         onCloudImport={async (cloudProject, cloudAssets) => {
           await localProjectRepository.saveProject(cloudProject, cloudAssets);
           await activateSavedProject(cloudProject);
           setProjectDialogOpen(false);
+          setProjectInitialSection("projects");
         }}
         onThemeChange={(next) => {
           setTheme(next);
@@ -3178,7 +3765,7 @@ export default function App() {
         activeProjectId={project.id}
         busy={projectOperationBusy}
         error={projectDialogOpen ? importError : null}
-        onClose={() => setProjectDialogOpen(false)}
+        onClose={() => { setProjectDialogOpen(false); setProjectInitialSection("projects"); }}
         onCreate={createProject}
         onOpen={openProject}
         onRename={renameProject}
@@ -3195,10 +3782,109 @@ export default function App() {
           (selectedLayer.type === "image" || selectedLayer.type === "device"),
         )}
         onDeleteTemplate={deleteTemplate}
+        onExportTemplate={exportTemplate}
+        onImportTemplate={importTemplate}
         onSaveBrandKit={saveBrandKit}
         onUseBrandKit={useBrandKit}
         onDeleteBrandKit={deleteBrandKit}
+        onExportBrandKit={exportBrandKit}
+        onImportBrandKit={importBrandKit}
+        onUseAsset={async (asset) => {
+          if (asset.kind === "audio") {
+            const extension = asset.mime === "audio/mpeg" ? ".mp3" : asset.mime === "audio/wav" ? ".wav" : asset.mime === "audio/mp4" ? ".m4a" : asset.mime === "audio/webm" ? ".webm" : ".ogg";
+            const file = new File([asset.blob], asset.name || `audio${extension}`, { type: asset.mime });
+            const added = await importAudio(file);
+            if (added) setTimelineOpen(true);
+            return added;
+          }
+          const extension = asset.mime === "video/mp4" ? ".mp4" : asset.mime === "video/webm" ? ".webm" : asset.mime === "video/quicktime" ? ".mov" : asset.mime === "video/x-m4v" ? ".m4v" : asset.mime === "image/jpeg" ? ".jpg" : asset.mime === "image/webp" ? ".webp" : ".png";
+          const file = new File([asset.blob], asset.name || `asset${extension}`, { type: asset.mime });
+          return await importFiles([file]);
+        }}
+        onBrowseAssetsUpload={() => {
+          setProjectDialogOpen(false);
+          setProjectInitialSection("projects");
+          window.setTimeout(() => openImagePicker({ type: "screenshot" }), 0);
+        }}
       />
+
+      {slideChooserMenu.open && (
+        <div
+          ref={(node) => { slideChooserMenu.surfaceRef.current = node }}
+          className="slide-composer"
+          role="dialog"
+          aria-label="New slide composer"
+        >
+          <div className="slide-composer-head">
+            <h3>Add slide</h3>
+            <button
+              type="button"
+              className="settings-close"
+              aria-label="Close slide composer"
+              onClick={() => slideChooserMenu.close(true)}
+            >
+              <Icon name="close" size={14} />
+            </button>
+          </div>
+          <div className="slide-composer-grid">
+            <button
+              type="button"
+              className="slide-composer-card"
+              onClick={() => {
+                slideChooserMenu.close();
+                void addSlide("blank");
+              }}
+            >
+              <strong>Blank</strong>
+            </button>
+            <button
+              type="button"
+              className="slide-composer-card"
+              onClick={() => {
+                slideChooserMenu.close();
+                void addSlide("mockup");
+              }}
+            >
+              <strong>Mockup</strong>
+            </button>
+            <button
+              type="button"
+              className="slide-composer-card"
+              onClick={() => {
+                slideChooserMenu.close();
+                void addSlide("text");
+              }}
+            >
+              <strong>Text</strong>
+            </button>
+            <button
+              type="button"
+              className="slide-composer-card"
+              onClick={() => {
+                slideChooserMenu.close();
+                void addSlide("duplicate");
+              }}
+            >
+              <strong>Duplicate</strong>
+            </button>
+          </div>
+          <div className="slide-composer-templates">
+            {STARTER_TEMPLATES.slice(0, 4).map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                className="slide-composer-template"
+                onClick={() => {
+                  slideChooserMenu.close();
+                  void addSlide(tpl);
+                }}
+              >
+                {tpl.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       <ExportDialog
         open={exportDialogOpen}
@@ -3207,7 +3893,8 @@ export default function App() {
         canExportVideo={Boolean(
           project.audio ||
             (project.timeline &&
-              (project.timeline.tracks.length ||
+              ((project.timeline.clips?.length ?? 0) > 0 ||
+                project.timeline.tracks.length > 0 ||
                 project.layers.some((layer) => layer.type === "video"))),
         )}
         timelineDuration={project.timeline?.duration ?? 5}

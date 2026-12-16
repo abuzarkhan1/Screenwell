@@ -43,7 +43,9 @@ export function SettingsDialog({
 
   if (!open) return null
 
-  const devices = Object.values(DEVICE_REGISTRY)
+  const devices = Object.values(DEVICE_REGISTRY).filter(
+    (device) => device.catalogVisible !== false || device.id === defaultDevice,
+  )
 
   return (
     <div
@@ -139,6 +141,26 @@ export function SettingsDialog({
           <p>
             Local-first. Your projects, media and templates live in this browser only.
           </p>
+          <nav className="settings-links" aria-label="Help and feedback">
+            <a href="https://github.com/abuzarkhan1/Screenwell/issues" target="_blank" rel="noreferrer">Feedback</a>
+            <a href="https://github.com/abuzarkhan1/Screenwell#readme" target="_blank" rel="noreferrer">Help</a>
+            <a href="/privacy.html" target="_blank" rel="noreferrer">Privacy</a>
+            <a href="/terms.html" target="_blank" rel="noreferrer">Terms</a>
+          </nav>
+          <button
+            className="settings-diagnostics"
+            type="button"
+            onClick={() => {
+              const report = [
+                `Screenwell ${APP_VERSION} (${APP_BUILD})`,
+                typeof navigator === "undefined" ? "" : navigator.userAgent,
+                typeof window === "undefined" ? "" : `${window.innerWidth}×${window.innerHeight}`,
+              ].join("\n");
+              void navigator.clipboard?.writeText(report);
+            }}
+          >
+            Copy diagnostics
+          </button>
         </div>
       </section>
     </div>

@@ -45,7 +45,7 @@ export function exportStaticImage(
 ```
 
 - `scene` must contain the artboard scene in artboard-local coordinates. The clone's root translation, scale, rotation, offset, and skew are normalized; its children are scaled independently on X and Y to fill the requested output dimensions. `sourceWidth` and `sourceHeight` are the artboard dimensions represented by those local coordinates.
-- `width` and `height` are positive whole pixels, at most 4000 pixels per side, and at most 16,000,000 pixels total.
+- `width` and `height` are positive whole pixels, at most 6000 pixels per side, and at most 32,000,000 pixels total. Video export uses its separate 4000px-per-side and 16,000,000-pixel caps to keep real-time encoding within a practical memory budget.
 - `format` defaults to `png`. PNG and WebP retain alpha; JPEG is flattened against solid white before encoding.
 - `quality`, when supplied, must be from `0` to `1`; browsers apply it to lossy JPEG/WebP encoding and ignore it for PNG.
 - The renderer removes descendant Konva `Transformer` nodes and disables stroke/shadow on nodes named `artboard-background`. It does not mutate the input group.

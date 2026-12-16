@@ -1,3 +1,4 @@
+import { DEFAULT_DEVICE_3D_SETTINGS } from '../../schemas/project'
 import {
   lazy,
   Suspense,
@@ -35,7 +36,9 @@ import {
   fitCanvasToViewport,
   isIdentityPerspective,
   perspectiveCorners,
+  planarTiltTransform,
   updateLayerTransform,
+  videoSeekTime,
   type ScenePerspective,
 } from "../../rendering/scene/geometry";
 import {
@@ -50,9 +53,14 @@ import {
 } from "../../rendering/devices";
 import { getCoverCropRect } from "../../rendering/devices/crop-geometry";
 import { fontStack, konvaFontStyle } from "../../rendering/fonts/font-library";
+import {
+  CanvasWatermarkNode,
+  PortraitFocalOverlay,
+  SceneBackdropOverlay,
+  VfxEffectOverlay,
+} from "../../rendering/effects/canvas-effects-render";
 
 /** Reference frame: 958×719 artwork inside a 982×850 stage, i.e. 14px inner and 16px ring. */
-const CANVAS_BREATHING_ROOM = 14;
 
 /** Default angle for a device tilted from its inspector cell. */
 const DEFAULT_PERSPECTIVE: ScenePerspective = {
@@ -67,25 +75,27 @@ const DEFAULT_PERSPECTIVE: ScenePerspective = {
  */
 const IMAGE_FRAME_FILLS: Record<string, string> = {
   light: "#ffffff",
-  "glass-light": "rgba(255,255,255,0.55)",
-  "glass-dark": "rgba(28,33,36,0.55)",
-  "inset-light": "#f4f6f5",
-  "inset-dark": "#20262a",
+  "glass-light": "rgba(255,255,255,0.42)",
+  "glass-dark": "rgba(24,28,32,0.52)",
+  "liquid-glass": "rgba(216,232,238,0.55)",
+  "inset-light": "#f0f3f2",
+  "inset-dark": "#1c2226",
   outline: "rgba(0,0,0,0)",
   border: "#f7f9f8",
-  metal: "linear-gradient(140deg,#f2f4f5,#c9ced2)",
-  bezel: "#101214",
+  metal: "#c9ced2",
+  bezel: "#141618",
 };
 
 const IMAGE_FRAME_STROKES: Record<string, string | undefined> = {
-  light: "#e4e8e7",
-  "glass-light": "rgba(255,255,255,0.6)",
-  "glass-dark": "rgba(255,255,255,0.16)",
-  "inset-light": "#d8dedb",
+  light: "#e2e6e5",
+  "glass-light": "rgba(255,255,255,0.72)",
+  "glass-dark": "rgba(255,255,255,0.22)",
+  "liquid-glass": "rgba(146,173,182,0.75)",
+  "inset-light": "#d1d8d5",
   "inset-dark": "#0d1113",
-  outline: "#d5dbd9",
+  outline: "#5a6766",
   border: "#1f2a2e",
-  metal: "#a8b0b6",
+  metal: "#8c959c",
   bezel: "#000000",
 };
 import {
@@ -95,6 +105,7 @@ import {
 import { createFilmGrainTexture } from "../../rendering/effects/grain-texture";
 import { sampleProjectAnimation } from "../../rendering/animation/keyframe-engine";
 import type { AnimationPose } from "../../rendering/animation/keyframe-engine";
+import { sampleTextClipUnits, type TextUnitSample } from "../../rendering/animation/clip-engine";
 import type { ThreeDRendererStatus } from "../../rendering/three/ThreeDeviceFrame";
 import { commitProject } from "../../state/history-store";
 import { useEditorStore } from "../../state/editor-store";
@@ -134,12 +145,15 @@ interface ViewportSize {
 }
 
 interface SceneLayerProps {
+  project: Project;
+  timelineTime: number;
   layer: ProjectLayer;
   assets: ReturnType<typeof useEditorStore.getState>["assets"];
   spaceHeld: boolean;
   onSelect: (layerId: string) => void;
   onRegister: (layerId: string, node: Konva.Node | null) => void;
   onTransformEnd: (layerId: string, node: Konva.Node) => void;
+  onTiltDrag: (layerId: string, rotationX: number, rotationY: number) => void;
   onRendererStatusChange: (status: ThreeDRendererStatus) => void;
   animationState?: AnimationPose;
   performance?: boolean;
@@ -175,33 +189,137 @@ interface SceneNodeCommon {
   ref: (node: Konva.Node | null) => void;
 }
 
+function measureTextTokenWidths(
+  tokens: TextUnitSample[],
+  fontCss: string,
+  letterSpacing: number,
+): number[] {
+  if (typeof document === "undefined") {
+    return tokens.map((token) => token.text.length * 10);
+  }
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return tokens.map((token) => token.text.length * 10);
+  ctx.font = fontCss;
+  return tokens.map((token) => {
+    const base = ctx.measureText(token.text).width;
+    const extra = Math.max(0, token.text.length - 1) * letterSpacing;
+    return base + extra;
+  });
+}
+
 function TextSceneLayer({
   layer,
   common,
+  unitSamples,
 }: {
   layer: TextLayer;
   common: SceneNodeCommon;
+  unitSamples: TextUnitSample[] | null;
 }) {
+  const stack = fontStack(layer.fontFamily);
+  const konvaStyle = konvaFontStyle(layer.fontWeight, layer.fontStyle === "italic");
+
+  if (!unitSamples || unitSamples.length === 0) {
+    return (
+      <KonvaText
+        key={layer.id}
+        {...common}
+        name={`scene-layer-${layer.id}`}
+        text={layer.text}
+        width={layer.width}
+        height={layer.height}
+        offsetX={layer.width / 2}
+        offsetY={layer.height / 2}
+        fontFamily={stack}
+        fontSize={layer.fontSize}
+        fontStyle={konvaStyle}
+        letterSpacing={layer.letterSpacing ?? 0}
+        lineHeight={layer.lineHeight}
+        align={layer.align}
+        verticalAlign="middle"
+        fill={layer.color}
+        wrap="word"
+      />
+    );
+  }
+
+  const fontCss = `${layer.fontStyle === "italic" ? "italic " : ""}${typeof layer.fontWeight === "number" ? layer.fontWeight : layer.fontWeight === "bold" ? 700 : 400} ${layer.fontSize}px ${stack}`;
+  const widths = measureTextTokenWidths(unitSamples, fontCss, layer.letterSpacing ?? 0);
+  const lineHeightPx = layer.fontSize * layer.lineHeight;
+  const lineCount = Math.max(1, (unitSamples.at(-1)?.lineIndex ?? 0) + 1);
+  const totalHeight = lineCount * lineHeightPx;
+  const startY = (layer.height - totalHeight) / 2;
+
+  const lineWidths = new Map<number, number>();
+  unitSamples.forEach((token, idx) => {
+    lineWidths.set(token.lineIndex, (lineWidths.get(token.lineIndex) ?? 0) + (widths[idx] ?? 0));
+  });
+
+  const lineCursor = new Map<number, number>();
+  const positioned = unitSamples.map((token, idx) => {
+    const w = widths[idx] ?? 0;
+    const lineW = lineWidths.get(token.lineIndex) ?? 0;
+    const lineX = layer.align === "center"
+      ? (layer.width - lineW) / 2
+      : layer.align === "right"
+        ? layer.width - lineW
+        : 0;
+    const cursor = lineCursor.get(token.lineIndex) ?? 0;
+    lineCursor.set(token.lineIndex, cursor + w);
+    return {
+      token,
+      w,
+      x: lineX + cursor + w / 2,
+      y: startY + token.lineIndex * lineHeightPx + lineHeightPx / 2,
+    };
+  });
+
   return (
-    <KonvaText
+    <Group
       key={layer.id}
-      {...common}
+      x={layer.transform.x}
+      y={layer.transform.y}
+      scaleX={layer.transform.scaleX}
+      scaleY={layer.transform.scaleY}
+      rotation={layer.transform.rotation}
+      draggable={common.draggable}
+      onClick={common.onClick}
+      onTap={common.onTap}
+      onDragStart={common.onDragStart}
+      onDragEnd={common.onDragEnd}
+      onTransformEnd={common.onTransformEnd}
+      ref={common.ref}
       name={`scene-layer-${layer.id}`}
-      text={layer.text}
-      width={layer.width}
-      height={layer.height}
       offsetX={layer.width / 2}
       offsetY={layer.height / 2}
-      fontFamily={fontStack(layer.fontFamily)}
-      fontSize={layer.fontSize}
-      fontStyle={konvaFontStyle(layer.fontWeight, layer.fontStyle === "italic")}
-      letterSpacing={layer.letterSpacing ?? 0}
-      lineHeight={layer.lineHeight}
-      align={layer.align}
-      verticalAlign="middle"
-      fill={layer.color}
-      wrap="word"
-    />
+    >
+      {positioned.map(({ token, w, x, y }, index) => (
+        <KonvaText
+          key={`${layer.id}-unit-${index}`}
+          text={token.text}
+          x={x + token.sample.offsetX}
+          y={y + token.sample.offsetY}
+          width={Math.max(1, w + 4)}
+          height={lineHeightPx}
+          offsetX={Math.max(1, w + 4) / 2}
+          offsetY={lineHeightPx / 2}
+          scaleX={token.sample.scale}
+          scaleY={token.sample.scale}
+          rotation={token.sample.rotation}
+          opacity={token.sample.opacity}
+          fontFamily={stack}
+          fontSize={layer.fontSize}
+          fontStyle={konvaStyle}
+          letterSpacing={layer.letterSpacing ?? 0}
+          lineHeight={layer.lineHeight}
+          align="center"
+          verticalAlign="middle"
+          fill={layer.color}
+          listening={false}
+        />
+      ))}
+    </Group>
   );
 }
 
@@ -266,6 +384,59 @@ function ShapeSceneLayer({
       />
     );
   }
+  if (layer.kind === "callout") {
+    const tailWidth = Math.max(18, Math.min(72, layer.width * 0.16));
+    const tailHeight = Math.max(12, Math.min(48, layer.height * 0.2));
+    const tailLeft = -layer.width * 0.2;
+    const corner = Math.min(layer.cornerRadius, layer.width / 2, layer.height / 2);
+    return (
+      <Group
+        key={layer.id}
+        name={`scene-layer-${layer.id}`}
+        x={common.x}
+        y={common.y}
+        scaleX={common.scaleX}
+        scaleY={common.scaleY}
+        rotation={common.rotation}
+        opacity={layer.opacity * common.opacity}
+        draggable={common.draggable}
+        onClick={common.onClick}
+        onTap={common.onTap}
+        onDragStart={common.onDragStart}
+        onDragEnd={common.onDragEnd}
+        onTransformEnd={common.onTransformEnd}
+        ref={common.ref}
+      >
+        <Line
+          points={[
+            tailLeft,
+            layer.height / 2 - 1,
+            tailLeft + tailWidth / 2,
+            layer.height / 2 + tailHeight,
+            tailLeft + tailWidth,
+            layer.height / 2 - 1,
+          ]}
+          closed
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={layer.strokeWidth}
+          lineJoin="round"
+          lineCap="round"
+        />
+        <Rect
+          x={-layer.width / 2}
+          y={-layer.height / 2}
+          width={layer.width}
+          height={layer.height}
+          cornerRadius={corner}
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={layer.strokeWidth}
+          lineJoin="round"
+        />
+      </Group>
+    );
+  }
   return (
     <Rect
       {...shared}
@@ -313,7 +484,9 @@ function VideoSceneLayer({
 
     if (timelinePlaying) {
       const startPlayback = async () => {
-        const target = Math.min(timeRef.current, layer.duration);
+        const rate = layer.playbackRate ?? 1;
+        video.playbackRate = rate;
+        const target = videoSeekTime(timeRef.current, layer.duration, rate);
         if (Math.abs(video.currentTime - target) > 0.15)
           await seekVideoFrame(video, target).catch(() => undefined);
         if (stopped) return;
@@ -332,16 +505,16 @@ function VideoSceneLayer({
         video.cancelVideoFrameCallback(videoFrame);
       if (!timelinePlaying) video.pause();
     };
-  }, [asset, layer.duration, timelinePlaying]);
+  }, [asset, layer.duration, layer.playbackRate, timelinePlaying]);
 
   useEffect(() => {
     if (timelinePlaying) return;
     const video = asset.video;
-    const target = Math.min(timelineTime, layer.duration);
+    const target = videoSeekTime(timelineTime, layer.duration, layer.playbackRate);
     void seekVideoFrame(video, target)
       .then(() => nodeRef.current?.getLayer()?.batchDraw())
       .catch(() => undefined);
-  }, [asset, layer.duration, timelinePlaying, timelineTime]);
+  }, [asset, layer.duration, layer.playbackRate, timelinePlaying, timelineTime]);
 
   return (
     <KonvaImage
@@ -369,14 +542,10 @@ function ImageSceneLayer({
   layer,
   asset,
   common,
-  perspective,
-  perspectiveSize,
 }: {
   layer: ImageLayer;
   asset: LocalImageAsset;
   common: SceneNodeCommon;
-  perspective: ScenePerspective | null;
-  perspectiveSize: { width: number; height: number };
 }) {
   const nodeRef = useRef<Konva.Image>(null);
   const adjustments = { ...DEFAULT_IMAGE_ADJUSTMENTS, ...layer.adjustments };
@@ -407,85 +576,116 @@ function ImageSceneLayer({
     saturation,
   ]);
 
-  const projection =
-    perspective && !isIdentityPerspective(perspective) ? perspective : null;
   const frameStyle = layer.frameStyle ?? "none";
+  const hasFrame = frameStyle !== "none";
+  const framePad = frameStyle === "inset-light" || frameStyle === "inset-dark" || frameStyle === "bezel" || frameStyle === "metal" || frameStyle === "border" ? 18 : 12;
+  const isGlass = frameStyle === "glass-light" || frameStyle === "glass-dark" || frameStyle === "liquid-glass";
+  const tilt = planarTiltTransform(layer.perspective);
+  const tiltedScaleX = common.scaleX * tilt.scaleX;
+  const tiltedScaleY = common.scaleY * tilt.scaleY;
 
   return (
-    <Group
-      key={layer.id}
-      offsetX={asset.width / 2}
-      offsetY={asset.height / 2}
-      {...(projection
-        ? {
-            perspective: perspectiveCorners(
-              projection,
-              perspectiveSize.width,
-              perspectiveSize.height,
-            ),
-          }
-        : {})}
-    >
-    <KonvaImage
-      {...common}
-      ref={(node) => {
-        nodeRef.current = node;
-        common.ref(node);
-      }}
-      name={`scene-layer-${layer.id}`}
-      image={asset.image}
-      width={asset.width}
-      height={asset.height}
-      offsetX={asset.width / 2}
-      offsetY={asset.height / 2}
-      cornerRadius={layer.radius}
-      shadowColor={layer.shadow.color}
-      shadowBlur={layer.shadow.blur}
-      shadowOffsetX={layer.shadow.offsetX}
-      shadowOffsetY={layer.shadow.offsetY}
-      shadowOpacity={layer.shadow.opacity}
-      filters={hasAdjustments ? IMAGE_FILTERS : []}
-      brightness={brightness}
-      contrast={contrast}
-      saturation={saturation}
-      hue={0}
-      luminance={0}
-      blurRadius={blur * cachePixelRatio}
-    />
-    {frameStyle && frameStyle !== "none" && (
-      <Rect
-        x={common.x}
-        y={common.y}
+    <Group key={layer.id}>
+      {hasFrame && (
+        <Rect
+          x={common.x}
+          y={common.y}
+          width={asset.width + framePad * 2}
+          height={asset.height + framePad * 2}
+          offsetX={(asset.width + framePad * 2) / 2}
+          offsetY={(asset.height + framePad * 2) / 2}
+          scaleX={tiltedScaleX}
+          scaleY={tiltedScaleY}
+          skewX={tilt.skewX}
+          skewY={tilt.skewY}
+          rotation={common.rotation}
+          opacity={common.opacity}
+          cornerRadius={layer.radius + framePad * 0.5}
+          fill={IMAGE_FRAME_FILLS[frameStyle] ?? "rgba(0,0,0,0)"}
+          stroke={IMAGE_FRAME_STROKES[frameStyle] ?? undefined}
+          strokeWidth={frameStyle === "border" || frameStyle === "outline" ? 3 : 1.5}
+          shadowColor={layer.shadow.color}
+          shadowBlur={layer.shadow.blur}
+          shadowOffsetX={layer.shadow.offsetX}
+          shadowOffsetY={layer.shadow.offsetY}
+          shadowOpacity={layer.shadow.opacity}
+          listening={false}
+        />
+      )}
+      <KonvaImage
+        {...common}
+        scaleX={tiltedScaleX}
+        scaleY={tiltedScaleY}
+        skewX={tilt.skewX}
+        skewY={tilt.skewY}
+        ref={(node) => {
+          nodeRef.current = node;
+          common.ref(node);
+        }}
+        name={`scene-layer-${layer.id}`}
+        image={asset.image}
         width={asset.width}
         height={asset.height}
         offsetX={asset.width / 2}
         offsetY={asset.height / 2}
-        scaleX={common.scaleX}
-        scaleY={common.scaleY}
-        rotation={common.rotation}
-        opacity={common.opacity}
         cornerRadius={layer.radius}
-        fill={IMAGE_FRAME_FILLS[frameStyle] ?? "rgba(0,0,0,0)"}
-        stroke={IMAGE_FRAME_STROKES[frameStyle] ?? undefined}
-        strokeWidth={1}
-        shadowColor={frameStyle === "glass-dark" ? "#000000" : "#182322"}
-        shadowBlur={32}
-        shadowOffsetY={14}
-        shadowOpacity={0.16}
-        listening={false}
+        shadowColor={layer.shadow.color}
+        shadowBlur={hasFrame ? 0 : layer.shadow.blur}
+        shadowOffsetX={hasFrame ? 0 : layer.shadow.offsetX}
+        shadowOffsetY={hasFrame ? 0 : layer.shadow.offsetY}
+        shadowOpacity={hasFrame ? 0 : layer.shadow.opacity}
+        filters={hasAdjustments ? IMAGE_FILTERS : []}
+        brightness={brightness}
+        contrast={contrast}
+        saturation={saturation}
+        hue={0}
+        luminance={0}
+        blurRadius={blur * cachePixelRatio}
       />
-    )}
+      {hasFrame && isGlass && (
+        <Rect
+          x={common.x}
+          y={common.y}
+          width={asset.width}
+          height={asset.height}
+          offsetX={asset.width / 2}
+          offsetY={asset.height / 2}
+          scaleX={tiltedScaleX}
+          scaleY={tiltedScaleY}
+          skewX={tilt.skewX}
+          skewY={tilt.skewY}
+          rotation={common.rotation}
+          opacity={common.opacity}
+          cornerRadius={layer.radius}
+          fillLinearGradientStartPoint={{ x: 0, y: 0 }}
+          fillLinearGradientEndPoint={{ x: asset.width, y: asset.height }}
+          fillLinearGradientColorStops={[
+            0,
+            "rgba(255,255,255,0.22)",
+            0.32,
+            "rgba(255,255,255,0.04)",
+            1,
+            "rgba(255,255,255,0)",
+          ]}
+          stroke={IMAGE_FRAME_STROKES[frameStyle]}
+          strokeWidth={1}
+          listening={false}
+        />
+      )}
     </Group>
   );
 }
 
 function SceneLayer({
+  project,
+  timelineTime,
   layer,
   assets,
   spaceHeld,
   onSelect,
   onRegister,
   onTransformEnd,
+  onTiltDrag,
   onRendererStatusChange,
   animationState,
 }: SceneLayerProps) {
@@ -510,15 +710,33 @@ function SceneLayer({
       onSelect(layer.id);
     },
     onDragStart: () => onSelect(layer.id),
-    onDragEnd: (event: Konva.KonvaEventObject<DragEvent>) =>
-      onTransformEnd(layer.id, event.target),
+    onDragEnd: (event: Konva.KonvaEventObject<DragEvent>) => {
+      // A plain drag tilts media; Shift-drag keeps the layer movement gesture.
+      if ((layer.type === "image" || (layer.type === "device" && layer.renderMode === "3d")) && !event.evt.shiftKey) {
+        const pose = layer.type === "image"
+          ? layer.perspective ?? { rotationX: 0, rotationY: 0 }
+          : layer.render3d ?? { rotationX: 0, rotationY: 0 };
+        const dx = event.target.x() - layer.transform.x;
+        const dy = event.target.y() - layer.transform.y;
+        event.target.position({ x: layer.transform.x, y: layer.transform.y });
+        const clamp = (value: number) => Math.max(-55, Math.min(55, value));
+        onTiltDrag(
+          layer.id,
+          clamp(pose.rotationX - dy * 0.35),
+          clamp(pose.rotationY + dx * 0.35),
+        );
+        return;
+      }
+      onTransformEnd(layer.id, event.target);
+    },
     onTransformEnd: (event: Konva.KonvaEventObject<Event>) =>
       onTransformEnd(layer.id, event.target),
     ref: (node: Konva.Node | null) => onRegister(layer.id, node),
   };
 
   if (layer.type === "text") {
-    return <TextSceneLayer layer={layer} common={common} />;
+    const unitSamples = sampleTextClipUnits(project, layer, timelineTime);
+    return <TextSceneLayer layer={layer} common={common} unitSamples={unitSamples} />;
   }
 
   if (layer.type === "shape") {
@@ -545,8 +763,6 @@ function SceneLayer({
         layer={imageLayer}
         asset={stillAsset}
         common={common}
-        perspective={imageLayer.perspective ?? null}
-        perspectiveSize={{ width: stillAsset.width, height: stillAsset.height }}
       />
     );
   }
@@ -582,6 +798,7 @@ function SceneLayer({
           image={usable ? usable.image : null}
           style={deviceLayer!.style}
           finish={deviceLayer!.finish}
+          watchBand={deviceLayer!.watchBand}
           displayOnly={deviceLayer!.displayOnly}
           chrome={deviceLayer!.chrome}
           crop={screen.crop}
@@ -742,13 +959,12 @@ export function EditorCanvas({
 
   const viewportTransform = useMemo(() => {
     if (!viewport.width || !viewport.height) return { x: 0, y: 0, scale: 1 };
-    // The stage frame is inset by 2px on every side; the artboard breathes inside it (G022).
     const fitted = fitCanvasToViewport(
       project.canvas.width,
       project.canvas.height,
       viewport.width,
       viewport.height,
-      CANVAS_BREATHING_ROOM,
+      0,
     );
     const scale = fitted.scale * zoom;
     return {
@@ -833,6 +1049,40 @@ export function EditorCanvas({
     });
   };
 
+  const onLayerTiltDrag = (layerId: string, rotationX: number, rotationY: number) => {
+    const current = useProjectStore.getState().project;
+    const layer = current.layers.find((item) => item.id === layerId);
+    if (!layer) return;
+    commitProject({
+      ...current,
+      updatedAt: new Date().toISOString(),
+      layers: current.layers.map((item) => {
+        if (item.id !== layerId) return item;
+        // G040 — a dragged plane keeps its tilt in `perspective`, whatever the layer type.
+        if (item.type === "image") {
+          return {
+            ...item,
+            perspective: {
+              ...(item.perspective ?? { rotationX: 0, rotationY: 0, distance: 1 }),
+              rotationX,
+              rotationY,
+            },
+          };
+        }
+        if (item.type !== "device") return item;
+        return {
+          ...item,
+          renderMode: "3d",
+          render3d: {
+            ...(item.render3d ?? DEFAULT_DEVICE_3D_SETTINGS),
+            rotationX,
+            rotationY,
+          },
+        };
+      }),
+    });
+  };
+
   const onLayerTransformEnd = (layerId: string, node: Konva.Node) => {
     const current = useProjectStore.getState().project;
     commitProject(
@@ -853,7 +1103,7 @@ export function EditorCanvas({
   return (
     <div
       ref={hostRef}
-      className={`canvas-viewport${spaceHeld || panning ? " is-pannable" : ""}${panning ? " is-panning" : ""}`}
+      className={`canvas-viewport${spaceHeld || panning ? " is-pannable" : ""}${panning ? " is-panning" : ""}${background.type === "transparent" ? " is-transparent-preview" : ""}`}
       role="application"
       tabIndex={0}
       aria-label="Image editing canvas. Hold Space and drag to pan."
@@ -877,14 +1127,34 @@ export function EditorCanvas({
         >
           <Layer>
             <Group
-              ref={(node) => {
-                sceneGroupRef.current = node;
-                onSceneGroup(node);
-              }}
               x={viewportTransform.x}
               y={viewportTransform.y}
               scaleX={viewportTransform.scale}
               scaleY={viewportTransform.scale}
+              clipFunc={(ctx) => {
+                const width = project.canvas.width;
+                const height = project.canvas.height;
+                // Keep the inner artboard radius at 14 screen pixels while the outer
+                // viewport supplies the 16px frame corner (G022–G023).
+                const radius = Math.min(width, height, 14 / Math.max(0.001, viewportTransform.scale));
+                ctx.beginPath();
+                ctx.moveTo(radius, 0);
+                ctx.lineTo(width - radius, 0);
+                ctx.quadraticCurveTo(width, 0, width, radius);
+                ctx.lineTo(width, height - radius);
+                ctx.quadraticCurveTo(width, height, width - radius, height);
+                ctx.lineTo(radius, height);
+                ctx.quadraticCurveTo(0, height, 0, height - radius);
+                ctx.lineTo(0, radius);
+                ctx.quadraticCurveTo(0, 0, radius, 0);
+                ctx.closePath();
+              }}
+            >
+            <Group
+              ref={(node) => {
+                sceneGroupRef.current = node;
+                onSceneGroup(node);
+              }}
               clipX={0}
               clipY={0}
               clipWidth={project.canvas.width}
@@ -972,19 +1242,52 @@ export function EditorCanvas({
                   perfectDrawEnabled={false}
                 />
               )}
+              {!performance && (
+                <SceneBackdropOverlay
+                  scene={effects.scene}
+                  width={project.canvas.width}
+                  height={project.canvas.height}
+                />
+              )}
               {project.layers.map((layer) => (
                 <SceneLayer
                   key={layer.id}
+                  project={project}
+                  timelineTime={timelineTime}
                   layer={layer}
                   assets={assets}
                   spaceHeld={spaceHeld}
                   onSelect={selectLayer}
                   onRegister={registerLayer}
                   onTransformEnd={onLayerTransformEnd}
+                  onTiltDrag={onLayerTiltDrag}
                   onRendererStatusChange={setThreeDRendererStatus}
                   animationState={animationStates.get(layer.id)}
                 />
               ))}
+              {!performance && (
+                <>
+                  <VfxEffectOverlay
+                    vfx={effects.vfx}
+                    intensity={effects.vfxIntensity ?? 50}
+                    noiseType={effects.noise}
+                    noiseIntensity={effects.noiseIntensity ?? 0}
+                    grainTexture={grainTexture}
+                    width={project.canvas.width}
+                    height={project.canvas.height}
+                  />
+                  <PortraitFocalOverlay
+                    portrait={effects.portrait}
+                    width={project.canvas.width}
+                    height={project.canvas.height}
+                  />
+                </>
+              )}
+              <CanvasWatermarkNode
+                watermark={project.watermark}
+                width={project.canvas.width}
+                height={project.canvas.height}
+              />
               {/* Continuous textures are the first thing performance mode parks (G177). */}
               {!performance && effects.grain > 0 && (
                 <Rect
@@ -1052,6 +1355,7 @@ export function EditorCanvas({
                   newBox.width < 8 || newBox.height < 8 ? oldBox : newBox
                 }
               />}
+            </Group>
             </Group>
           </Layer>
         </Stage>

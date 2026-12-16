@@ -4414,8 +4414,10 @@ body,
     align-items: center;
     justify-content: center;
     gap: 6px;
+    padding: 7px 10px;
     border: 0;
-    border-radius: 12px;
+    /* G045 — radius 9 and 7x10 padding match the reference box model. */
+    border-radius: 9px;
     background: #ebebeb;
     color: #000;
     font-size: 15px;
@@ -4488,7 +4490,8 @@ body,
     gap: 8px;
     padding: 0 10px 0 6px;
     border: 0;
-    border-radius: 12px;
+    /* G050 — the device cell uses the 13px card radius. */
+    border-radius: 13px;
     background: #ebebeb;
     text-align: left;
     cursor: pointer;
@@ -4573,6 +4576,29 @@ body,
 .setup-media.is-busy {
     opacity: 0.6;
 }
+/* G031 — decoding feedback: a local spinner and label, never an upload implication. */
+.setup-media-decoding {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font: 500 11px/14px var(--font-ui);
+    color: var(--ink-muted);
+    letter-spacing: var(--tracking);
+}
+.setup-media-spinner {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    border: 1.5px solid var(--line-strong);
+    border-top-color: var(--ink);
+    animation: setup-media-spin 700ms linear infinite;
+}
+@keyframes setup-media-spin {
+    to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .setup-media-spinner { animation-duration: 2s; }
+}
 .setup-logo-link {
     align-self: flex-end;
     margin: 16px 0 0;
@@ -4592,9 +4618,10 @@ body,
 }
 .setup-style-grid {
     display: grid;
-    grid-template-columns: repeat(3, 62px);
+    grid-template-columns: repeat(3, 66px);
     justify-content: space-between;
-    gap: 10px 6px;
+    /* G054 — 66px rows with 8px gaps produce the 214px grid height. */
+    gap: 8px 6px;
 }
 .setup-style-swatch {
     display: flex;
@@ -8161,4 +8188,233 @@ body,
     border-radius: 2px;
     background: #6b8ce0;
     pointer-events: none;
+}
+
+/* G140 — the intro lane is the first second of the timeline, not a full-width strip. */
+.timeline-intro-band {
+    flex: 0 0 auto;
+    align-self: flex-start;
+}
+/* G098 — the active layout keeps a 2px inner ring and a 1.5px outer ring. */
+.rail-layout-card.is-active {
+    box-shadow:
+        0 0 0 2px #ffffff,
+        0 0 0 3.5px #111111;
+}
+:root[data-theme="dark"] .rail-layout-card.is-active {
+    box-shadow:
+        0 0 0 2px #0e0e0e,
+        0 0 0 3.5px #f0f0f0;
+}
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .rail-layout-card.is-active {
+        box-shadow:
+            0 0 0 2px #0e0e0e,
+            0 0 0 3.5px #f0f0f0;
+    }
+}
+
+/* G168 — About carries a diagnostics action. */
+.settings-diagnostics {
+    height: 30px;
+    margin-top: 8px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 9px;
+    background: rgba(0, 0, 0, 0.06);
+    color: #111;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+}
+.settings-diagnostics:hover { background: rgba(0, 0, 0, 0.1); }
+:root[data-theme="dark"] .settings-diagnostics { background: #242424; color: #f0f0f0; }
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .settings-diagnostics { background: #242424; color: #f0f0f0; }
+}
+
+/* G121 — type presets preview their treatment on hover instead of staying static. */
+.type-preset {
+    transition: transform 180ms ease, letter-spacing 180ms ease, color 180ms ease;
+}
+.type-preset span {
+    transition: letter-spacing 180ms ease, opacity 180ms ease;
+}
+.type-preset:hover span {
+    letter-spacing: 0.06em;
+    opacity: 0.82;
+}
+.type-preset:focus-visible {
+    outline: 2px solid rgba(61, 123, 253, 0.5);
+    outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+    .type-preset,
+    .type-preset span {
+        transition: none;
+    }
+}
+
+/* G117 — text controls ride beside the selected text layer. */
+.text-toolbar {
+    z-index: 55;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 4px;
+    border-radius: 12px;
+    background: #ffffff;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18), 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+.text-toolbar button {
+    min-width: 28px;
+    height: 28px;
+    display: inline-grid;
+    place-items: center;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #111111;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+}
+.text-toolbar button:hover { background: #f0f0f0; }
+.text-toolbar button[aria-pressed="true"] { background: #111111; color: #ffffff; }
+.text-toolbar-size {
+    min-width: 26px;
+    color: #111111;
+    font-size: 12px;
+    font-weight: 600;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+.text-toolbar-divider { width: 1px; height: 18px; margin: 0 3px; background: #ececec; }
+.text-toolbar-color {
+    width: 28px;
+    height: 28px;
+    display: inline-grid;
+    place-items: center;
+    border-radius: 8px;
+    cursor: pointer;
+}
+.text-toolbar-color input {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    cursor: pointer;
+}
+:root[data-theme="dark"] .text-toolbar { background: #1c1c1c; }
+:root[data-theme="dark"] .text-toolbar button { color: #f0f0f0; }
+:root[data-theme="dark"] .text-toolbar button:hover { background: #262626; }
+:root[data-theme="dark"] .text-toolbar button[aria-pressed="true"] { background: #f0f0f0; color: #0d0d0d; }
+:root[data-theme="dark"] .text-toolbar-size { color: #f0f0f0; }
+:root[data-theme="dark"] .text-toolbar-divider { background: #2a2a2a; }
+
+/* G144 — the entrance gallery sits above the ruler. */
+.timeline-gallery {
+    display: flex;
+    gap: 6px;
+    padding: 8px 14px 0;
+    overflow-x: auto;
+}
+.timeline-preset-card {
+    flex: 0 0 auto;
+    min-width: 64px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 8px;
+    border: 1px solid #eeeeee;
+    border-radius: 10px;
+    background: #ffffff;
+    color: #6b6b6b;
+    font: inherit;
+    font-size: 10.5px;
+    font-weight: 500;
+    cursor: pointer;
+}
+.timeline-preset-card:hover:not(:disabled) { border-color: #dddddd; color: #111111; }
+.timeline-preset-card:disabled { opacity: 0.5; cursor: default; }
+.timeline-preset-preview {
+    position: relative;
+    width: 44px;
+    height: 18px;
+    overflow: hidden;
+    border-radius: 5px;
+    background: #f2f2f2;
+}
+.timeline-preset-preview i {
+    position: absolute;
+    inset: 4px;
+    border-radius: 3px;
+    background: #c9c9c9;
+}
+.timeline-preset-card:hover .timeline-preset-preview i { background: #b9b9b9; }
+/* G139 — each interval paints its own strip. */
+.timeline-interval-bar {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    border-radius: 5px;
+    background: rgba(63, 111, 196, 0.28);
+}
+:root[data-theme="dark"] .timeline-preset-card { background: #1a1a1a; border-color: #262626; color: #9a9a9a; }
+:root[data-theme="dark"] .timeline-preset-preview { background: #242424; }
+:root[data-theme="dark"] .timeline-preset-preview i { background: #3a3a3a; }
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .timeline-preset-card { background: #1a1a1a; border-color: #262626; color: #9a9a9a; }
+    :root:not([data-theme="light"]) .timeline-preset-preview { background: #242424; }
+    :root:not([data-theme="light"]) .timeline-preset-preview i { background: #3a3a3a; }
+}
+
+/* G139 — each interval between keyframes paints its own strip. */
+.motion-interval-strip {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    border-radius: 4px;
+    background: rgba(61, 123, 253, 0.22);
+    pointer-events: none;
+}
+:root[data-theme="dark"] .motion-interval-strip { background: rgba(61, 123, 253, 0.3); }
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .motion-interval-strip { background: rgba(61, 123, 253, 0.3); }
+}
+
+/* G139 — a clip repeats its filmstrip inside its own interval. */
+.motion-clip {
+    background-image: repeating-linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0.35) 0 1px,
+        transparent 1px 14px
+    );
+    background-size: auto 100%;
+}
+.motion-clip.is-enter {
+    background-color: #cfe0ff;
+    color: #1f3f7a;
+}
+.motion-clip.is-emphasis {
+    background-color: #ffe3c2;
+    color: #7a4a12;
+}
+.motion-clip.is-exit {
+    background-color: #ffd7e0;
+    color: #7a1f36;
+}
+:root[data-theme="dark"] .motion-clip.is-enter { background-color: #1b2b4a; color: #a9c3ea; }
+:root[data-theme="dark"] .motion-clip.is-emphasis { background-color: #3a2c17; color: #e0c191; }
+:root[data-theme="dark"] .motion-clip.is-exit { background-color: #3a1d27; color: #e7a9ba; }
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .motion-clip.is-enter { background-color: #1b2b4a; color: #a9c3ea; }
+    :root:not([data-theme="light"]) .motion-clip.is-emphasis { background-color: #3a2c17; color: #e0c191; }
+    :root:not([data-theme="light"]) .motion-clip.is-exit { background-color: #3a1d27; color: #e7a9ba; }
 }

@@ -6,9 +6,10 @@ import { exportStaticImage } from './static-image-export'
 import { createStoredZip } from './stored-zip'
 import type { StoredZipEntry } from './stored-zip'
 import type { StaticImageFormat } from './export-utils'
-import { getBatchImageSources, MAX_BATCH_OUTPUT_BYTES, validateBatchCapacity } from './batch-sources'
+import { getBatchImageSources, MAX_BATCH_OUTPUT_BYTES, validateBatchCapacity, type BatchFailure } from './batch-sources'
 
-export { getBatchImageSources } from './batch-sources'
+export { describeBatchResult, getBatchImageSources } from './batch-sources'
+export type { BatchFailure } from './batch-sources'
 
 export interface BatchExportOptions {
   width: number
@@ -25,6 +26,7 @@ export interface BatchExportResult {
   count: number
   bytes: number
   format: StaticImageFormat
+  failures: BatchFailure[]
 }
 
 
@@ -53,6 +55,7 @@ export async function exportBatchImageZip(
     .filter((layer) => layer.type === 'image' && assets[layer.assetId]?.kind === 'screenshot')
     .map((layer) => layer.id))
   const zipEntries: StoredZipEntry[] = []
+  const failures: BatchFailure[] = []
   let totalBytes = 0
   let outputFormat: StaticImageFormat = options.format
 
@@ -96,6 +99,10 @@ export async function exportBatchImageZip(
         name: `${String(index + 1).padStart(2, '0')}-${sanitizeFilename(asset.name)}.${extensionFor(rendered.format)}`,
         data,
       })
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      if (error instanceof RangeError && /256 MB output limit/.test(error.message)) throw error
+      failures.push({ name: asset.name, message: error instanceof Error ? error.message : 'This image could not be rendered.' })
     } finally {
       sceneCopy.destroy()
     }
@@ -103,8 +110,11 @@ export async function exportBatchImageZip(
   }
 
   throwIfAborted(options.signal)
+  if (zipEntries.length === 0) {
+    throw new Error(failures[0]?.message ?? 'Every screenshot in this batch failed to render.')
+  }
   const blob = createStoredZip(zipEntries)
-  return { blob, count: zipEntries.length, bytes: blob.size, format: outputFormat }
+  return { blob, count: zipEntries.length, bytes: blob.size, format: outputFormat, failures }
 }
 
 
